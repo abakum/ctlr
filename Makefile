@@ -61,7 +61,7 @@ release: resources
 		echo "Created local tag $$tag."; \
 	fi
 
-bump: private export CTLR_BUMP_VERSION := $(value VERSION)
+bump: export CTLR_BUMP_VERSION := $(value VERSION)
 bump:
 	@set -eu; \
 	$(require_version); \
