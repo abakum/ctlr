@@ -235,7 +235,7 @@ import (
 	"unsafe"
 )
 
-func inputSourceLabels() [2]string {
+func inputSourceLabels() ([2]string, string) {
 	var labels [2]string
 	for i := range labels {
 		var result C.int
@@ -247,7 +247,7 @@ func inputSourceLabels() [2]string {
 			labels[i] = "Not configured"
 		}
 	}
-	return labels
+	return labels, ""
 }
 
 // switchLayout selects a zero-based position in the configured keyboard sources.

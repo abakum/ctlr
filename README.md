@@ -34,16 +34,37 @@ starting `ctlr`. Do not run both switchers at the same time.
 
 ### Linux
 
-Set the order in your desktop's keyboard settings. The switcher tries KDE
-D-Bus, GNOME Shell Eval (where permitted), IBus, and `setxkbmap`, in that order.
+Set the order in your desktop's keyboard settings. On GNOME, `ctlr` uses an
+extension to keep the keyboard layout and panel indicator in sync. It reuses
+the [Input source D-Bus interface](https://extensions.gnome.org/extension/6547/input-source-d-bus-interface/)
+if it is already running. Otherwise, `ctlr install` offers to install its
+bundled extension for GNOME Shell 43, 45, or 48 from a local ZIP; no download is
+needed.
+Run it in a terminal in the active GNOME session as your desktop user. If
+GNOME has not discovered the new extension yet, log out and back in, then
+rerun `ctlr install`. On other Shell versions, install a compatible version
+of the third-party extension separately. `ctlr uninstall` removes only the
+bundled `ctlr@abakum.github.com` extension, leaving third-party extensions in
+place. After upgrading between supported Shell versions, run `ctlr uninstall`
+and then `ctlr install` to install the matching bundle. While neither extension
+responds, GNOME on X11 can temporarily
+apply configured XKB sources with `setxkbmap`; the indicator may not update.
+Each tap checks for the extension again. There is no fallback on Wayland,
+for IBus input sources, or when a working extension rejects the selection.
+
+Outside GNOME, the switcher tries KDE D-Bus, IBus, and `setxkbmap`, in that order.
 Standalone IBus reads the order configured in IBus Preferences through
 `gsettings`. The X11 fallback saves the server's configured layout and variant
 order in memory before replacing the keymap. If it left a single-layout map,
 reapply your full X11 configuration before restarting `ctlr` so it can recover
 the original order. This fallback is not used in Wayland sessions. There is no
 default language pair. The optional `paplay` or `aplay` provides the tone.
-Physical keyboard input requires read access to the appropriate evdev devices
-as the desktop user. XRecord also accepts events in an X11 session, including
+Physical keyboard input requires access to the appropriate evdev devices as
+the desktop user. The current evdev library opens devices for reading and
+writing. On Wayland, run `ctlr console` to see which devices cannot be opened
+and whether keyboard or pointer capture is unavailable. Prefer device-specific
+permissions over granting access to the entire `input` group. XRecord also
+accepts events in an X11 session, including
 compatible remote sessions; it is not a native Wayland input backend.
 Autostart uses `~/.config/autostart/ctlr.desktop`.
 

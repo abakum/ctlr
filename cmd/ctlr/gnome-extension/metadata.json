@@ -1,0 +1,7 @@
+{
+  "uuid": "ctlr@abakum.github.com",
+  "name": "ctlr Input Sources",
+  "description": "Select configured GNOME input sources from ctlr",
+  "shell-version": ["43"],
+  "url": "https://github.com/abakum/ctlr"
+}

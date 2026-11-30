@@ -147,14 +147,33 @@ func parseXKBQuery(output string) ([]xkbSource, error) {
 var xkbSnapshot []xkbSource
 
 func xkbInputSources(ctx context.Context) ([]xkbSource, error) {
-	if strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") || os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("WAYLAND_SOCKET") != "" {
-		return nil, fmt.Errorf("setxkbmap is not used on Wayland")
-	}
-	if os.Getenv("DISPLAY") == "" {
-		return nil, fmt.Errorf("DISPLAY is not set")
+	output, err := queryXKB(ctx, xkbSnapshot != nil)
+	if err != nil {
+		return nil, err
 	}
 	if xkbSnapshot != nil {
 		return xkbSnapshot, nil
+	}
+	query := strings.ToLower(output)
+	if strings.Contains(query, "use defaults:") || strings.Contains(query, "couldn't interpret _xkb_rules_names") {
+		return nil, fmt.Errorf("the X server did not report its configured XKB layouts")
+	}
+	return parseXKBQuery(output)
+}
+
+func isWaylandSession() bool {
+	return strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") || os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("WAYLAND_SOCKET") != ""
+}
+
+func queryXKB(ctx context.Context, cached bool) (string, error) {
+	if isWaylandSession() {
+		return "", fmt.Errorf("setxkbmap is not used on Wayland")
+	}
+	if os.Getenv("DISPLAY") == "" {
+		return "", fmt.Errorf("DISPLAY is not set")
+	}
+	if cached {
+		return "", nil
 	}
 	cmd := exec.CommandContext(ctx, "setxkbmap", "-verbose", "4", "-query")
 	cmd.WaitDelay = inputSourceWaitDelay
@@ -162,15 +181,12 @@ func xkbInputSources(ctx context.Context) ([]xkbSource, error) {
 	output, err := cmd.CombinedOutput()
 	query := strings.ToLower(string(output))
 	if strings.Contains(query, "xwayland") {
-		return nil, fmt.Errorf("setxkbmap is not used on Xwayland")
+		return "", fmt.Errorf("setxkbmap is not used on Xwayland")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("query X11 layout: %w", err)
+		return "", fmt.Errorf("query X11 layout: %w", err)
 	}
-	if strings.Contains(query, "use defaults:") || strings.Contains(query, "couldn't interpret _xkb_rules_names") {
-		return nil, fmt.Errorf("the X server did not report its configured XKB layouts")
-	}
-	return parseXKBQuery(string(output))
+	return string(output), nil
 }
 
 func switchLayoutSetxkbmap(group uint) error {

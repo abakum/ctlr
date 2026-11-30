@@ -17,7 +17,7 @@ func main() {
 		switch os.Args[1] {
 		case "install":
 			if err := prepareInstall(); err != nil {
-				fmt.Fprintf(os.Stderr, "Cannot configure keys: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Cannot prepare installation: %v\n", err)
 				os.Exit(1)
 			}
 			if err := installAutostart(); err != nil {
@@ -52,7 +52,7 @@ func main() {
 }
 
 func printInputSourceLabels(keys [2]string) {
-	labels := inputSourceLabels()
+	labels, swapCommand := inputSourceLabels()
 	if labels[0] == "" {
 		labels[0] = "First input source"
 	}
@@ -65,5 +65,8 @@ func printInputSourceLabels(keys [2]string) {
 	}
 	for i, key := range keys {
 		fmt.Printf("%-*s -> %s\n", width, key, labels[i])
+	}
+	if swapCommand != "" {
+		fmt.Printf("To swap the first two input sources, run:\n  %s\n", swapCommand)
 	}
 }

@@ -4,10 +4,13 @@ VERSION_FILE := $(COMMAND)/VERSION
 WINDOWS_RESOURCES := $(addprefix $(COMMAND)/rsrc_windows_,386.syso amd64.syso)
 P10_IMAGE ?= ctlr-build:p10
 
-.PHONY: build linux darwin windows windows-amd64 windows-386 ip10 p10 print-version resources release bump
+.PHONY: build install linux darwin windows windows-amd64 windows-386 ip10 p10 print-version resources release bump
 
 build:
 	$(GO) build -o dist/ ./$(COMMAND)
+
+install:
+	$(GO) install ./$(COMMAND)
 
 linux darwin:
 	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ ./$(COMMAND)

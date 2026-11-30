@@ -142,13 +142,14 @@ esac
 	assertLinuxInputCommandLog(t, logPath, "query\nquery\nca:\nca:multix\nca:\nquery\n")
 }
 
-func TestInputSourceLabelsKDE(t *testing.T) {
+func testSessionBus(t *testing.T) *dbus.Conn {
+	t.Helper()
 	daemon, err := exec.LookPath("dbus-daemon")
 	if err != nil {
 		t.Skip("dbus-daemon unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	cmd := exec.CommandContext(ctx, daemon, "--session", "--nofork", "--print-address=1")
+	processCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	cmd := exec.CommandContext(processCtx, daemon, "--session", "--nofork", "--print-address=1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -167,11 +168,16 @@ func TestInputSourceLabelsKDE(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", strings.TrimSpace(address))
-	conn := inputSourceLabelBus(ctx)
+	conn := inputSourceLabelBus(processCtx)
 	if conn == nil {
 		t.Fatal("connect to test session bus")
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func TestInputSourceLabelsKDE(t *testing.T) {
+	conn := testSessionBus(t)
 	const service = "org.kde.keyboard"
 	if _, err := conn.RequestName(service, dbus.NameFlagDoNotQueue); err != nil {
 		t.Fatal(err)
@@ -185,8 +191,8 @@ func TestInputSourceLabelsKDE(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME") // KDE must still win.
-	if got, want := inputSourceLabels(), [2]string{"French (Canada)", "alt"}; got != want {
-		t.Fatalf("KDE labels = %q; want %q", got, want)
+	if got, hint := inputSourceLabels(); got != [2]string{"French (Canada)", "alt"} || hint != "" {
+		t.Fatalf("unexpected KDE labels %q or hint %q", got, hint)
 	}
 }
 
@@ -215,10 +221,18 @@ printf 'ibus query\n' >> "$TEST_COMMAND_LOG"
 printf 'xkb query\n' >> "$TEST_COMMAND_LOG"
 printf '%s\n' "$TEST_QUERY"
 `)
-	check := func(want [2]string) {
+	check := func(want [2]string, hints ...string) {
 		t.Helper()
-		if got := inputSourceLabels(); got != want {
+		got, hint := inputSourceLabels()
+		if got != want {
 			t.Fatalf("inputSourceLabels() = %q; want %q", got, want)
+		}
+		wantHint := ""
+		if len(hints) > 0 {
+			wantHint = hints[0]
+		}
+		if hint != wantHint {
+			t.Fatalf("swap hint = %q; want %q", hint, wantHint)
 		}
 	}
 	t.Setenv("TEST_ENGINES", `['xkb:ca:fr:fra']`)
@@ -226,7 +240,11 @@ printf '%s\n' "$TEST_QUERY"
 	t.Setenv("TEST_QUERY", "layout: us,us\nvariant: ,dvorak")
 	t.Setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
 	t.Setenv("TEST_GNOME", `[('ibus', 'mozc-jp'), ("xkb", "us+dvorak"), ('xkb', 'ca')]`)
-	check([2]string{"mozc-jp", "us+dvorak"})
+	check([2]string{"mozc-jp", "us+dvorak"}, `gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us+dvorak'), ('ibus', 'mozc-jp'), ('xkb', 'ca')]"`)
+	t.Setenv("TEST_GNOME", `[('xkb', 'ru'), ('xkb', 'us')]`)
+	check([2]string{"ru", "us"}, `gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'ru')]"`)
+	t.Setenv("TEST_GNOME", `[('xkb', 'us')]`)
+	check([2]string{"us", "Not configured"})
 	t.Setenv("TEST_GNOME", `@a(ss) []`)
 	check([2]string{"Not configured", "Not configured"})
 	t.Setenv("TEST_GNOME", `[('xkb', 'us"), ('xkb', 'de')]`)
@@ -239,7 +257,7 @@ printf '%s\n' "$TEST_QUERY"
 	check([2]string{"us", "us+dvorak"})
 	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	check([2]string{})
-	assertLinuxInputCommandLog(t, logPath, "gnome\ngnome\ngnome\nibus config\nibus query\nibus config\nibus query\nxkb query\nibus config\nibus query\n")
+	assertLinuxInputCommandLog(t, logPath, "gnome\ngnome\ngnome\ngnome\ngnome\nibus config\nibus query\nibus config\nibus query\nxkb query\nibus config\nibus query\n")
 }
 
 func TestInputSourceLabelsBusTimeout(t *testing.T) {
@@ -252,7 +270,7 @@ func TestInputSourceLabelsBusTimeout(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+dbus.EscapeBusAddressValue(socket))
 	t.Setenv("KDE_FULL_SESSION", "true")
 	started := time.Now()
-	if got := inputSourceLabels(); got != [2]string{} {
+	if got, _ := inputSourceLabels(); got != [2]string{} {
 		t.Fatalf("labels from unresponsive bus = %q; want unknown", got)
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {

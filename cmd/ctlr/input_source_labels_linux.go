@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -37,7 +38,10 @@ func inputSourceLabelBus(ctx context.Context) *dbus.Conn {
 		address = "unix:path=" + dbus.EscapeBusAddressValue(filepath.Join(dir, "bus"))
 	}
 	deadline, _ := ctx.Deadline()
-	var dialer net.Dialer
+	if limit := time.Now().Add(gnomeRequestTimeout); deadline.IsZero() || limit.Before(deadline) {
+		deadline = limit
+	}
+	dialer := net.Dialer{Deadline: deadline}
 	for _, addr := range strings.Split(address, ";") {
 		keys, ok := strings.CutPrefix(addr, "unix:")
 		if !ok {
@@ -62,6 +66,7 @@ func inputSourceLabelBus(ctx context.Context) *dbus.Conn {
 			_ = socket.SetDeadline(deadline)
 			conn, err := dbus.ConnectUnix(socket.(*net.UnixConn), dbus.WithContext(ctx))
 			if err == nil {
+				_ = socket.SetDeadline(time.Time{})
 				return conn
 			}
 			_ = socket.Close()
@@ -70,20 +75,22 @@ func inputSourceLabelBus(ctx context.Context) *dbus.Conn {
 	return nil
 }
 
-func parseGNOMEInputSources(output string) ([]string, bool) {
+type gnomeInputSource struct{ kind, id string }
+
+func parseGNOMEInputSources(output string) ([]gnomeInputSource, bool) {
 	list := strings.TrimSpace(output)
 	list = strings.TrimSpace(strings.TrimPrefix(list, "@a(ss) "))
 	if len(list) < 2 || list[0] != '[' || list[len(list)-1] != ']' {
 		return nil, false
 	}
 	list = strings.TrimSpace(list[1 : len(list)-1])
-	var labels []string
+	var sources []gnomeInputSource
 	for list != "" {
 		match := gnomeSourceTuple.FindStringSubmatchIndex(list)
 		if match == nil || list[match[2]-1] != list[match[3]] || list[match[4]-1] != list[match[5]] {
 			return nil, false
 		}
-		labels = append(labels, list[match[4]:match[5]])
+		sources = append(sources, gnomeInputSource{list[match[2]:match[3]], list[match[4]:match[5]]})
 		list = strings.TrimSpace(list[match[1]:])
 		if list == "" {
 			break
@@ -96,10 +103,23 @@ func parseGNOMEInputSources(output string) ([]string, bool) {
 			return nil, false
 		}
 	}
-	return labels, true
+	return sources, true
 }
 
-func inputSourceLabels() [2]string {
+func gnomeSwapCommand(sources []gnomeInputSource) string {
+	if len(sources) < 2 || sources[0] == sources[1] {
+		return ""
+	}
+	// The parser only accepts shell-safe characters in source types and IDs.
+	tuples := make([]string, len(sources))
+	for i, source := range sources {
+		tuples[i] = fmt.Sprintf("('%s', '%s')", source.kind, source.id)
+	}
+	tuples[0], tuples[1] = tuples[1], tuples[0]
+	return `gsettings set org.gnome.desktop.input-sources sources "[` + strings.Join(tuples, ", ") + `]"`
+}
+
+func inputSourceLabels() ([2]string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	labelsFor := func(count int, label func(int) string) (labels [2]string) {
@@ -140,7 +160,7 @@ func inputSourceLabels() [2]string {
 					}
 				}
 				return ""
-			})
+			}), ""
 		}
 		for _, desktop := range []struct {
 			service string
@@ -153,22 +173,20 @@ func inputSourceLabels() [2]string {
 	}
 	cancelBus()
 	if gnome {
-		// The configured order is the best safe approximation: Shell can filter
-		// unavailable sources at runtime, and its Eval API may be disabled.
-		if output, err := command("gsettings", "get", "org.gnome.desktop.input-sources", "sources"); err == nil {
-			if sources, ok := parseGNOMEInputSources(string(output)); ok {
-				return stringsFor(sources)
-			}
+		queryCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		if sources, err := configuredGNOMESources(queryCtx); err == nil {
+			return labelsFor(len(sources), func(i int) string { return sources[i].id }), gnomeSwapCommand(sources)
 		}
-		return [2]string{}
+		return [2]string{}, ""
 	}
 	if kde {
-		return [2]string{}
+		return [2]string{}, ""
 	}
 	if output, err := command("gsettings", "get", "org.freedesktop.ibus.general", "preload-engines"); err == nil {
 		if engines, err := parseIBusPreloadEngines(string(output)); err == nil && len(engines) > 0 {
 			if _, err := command("ibus", "engine"); err == nil {
-				return stringsFor(engines)
+				return stringsFor(engines), ""
 			}
 		}
 	}
@@ -179,7 +197,7 @@ func inputSourceLabels() [2]string {
 				return source.layout + "+" + source.variant
 			}
 			return source.layout
-		})
+		}), ""
 	}
-	return [2]string{}
+	return [2]string{}, ""
 }

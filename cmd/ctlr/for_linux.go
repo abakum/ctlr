@@ -79,14 +79,13 @@ var switchMethod string
 // switchLayoutFunc caches the first successful layout switching method.
 var switchLayoutFunc func(uint) error
 
-// switchLayout tries KDE D-Bus, GNOME Shell, IBus engine, and setxkbmap (X11)
-// in that order, then caches the first successful method.
+// GNOME probes its extensions on each tap, even while using its X11 fallback.
+// Other sessions try KDE, standalone IBus, and X11 in that order.
 func switchLayout(group uint) error {
 	// Reuse the cached method if available.
 	if switchLayoutFunc != nil {
 		return switchLayoutFunc(group)
 	}
-
 	// Method 1: KDE D-Bus
 	kdeErr := switchLayoutKDE(group)
 	if kdeErr == nil {
@@ -96,16 +95,18 @@ func switchLayout(group uint) error {
 		return nil
 	}
 
-	// Method 2: GNOME Shell Eval (D-Bus)
-	gnomeErr := switchLayoutGNOME(group)
-	if gnomeErr == nil {
-		switchMethod = "GNOME"
+	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
+	gnome, err := detectGNOME(ctx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if gnome {
 		switchLayoutFunc = switchLayoutGNOME
-		log.Printf("Layout switching method: %s", switchMethod)
-		return nil
+		return switchLayoutGNOME(group)
 	}
 
-	// Method 3: IBus engine
+	// Method 2: IBus engine
 	ibusErr := switchLayoutIBus(group)
 	if ibusErr == nil {
 		switchMethod = "IBus"
@@ -117,7 +118,7 @@ func switchLayout(group uint) error {
 		return ibusErr
 	}
 
-	// Method 4: setxkbmap (X11)
+	// Method 3: setxkbmap (X11)
 	x11Err := switchLayoutSetxkbmap(group)
 	if x11Err == nil {
 		switchMethod = "setxkbmap"
@@ -126,7 +127,7 @@ func switchLayout(group uint) error {
 		return nil
 	}
 
-	return fmt.Errorf("no input source switched (KDE: %v; GNOME: %v; IBus: %v; X11: %v)", kdeErr, gnomeErr, ibusErr, x11Err)
+	return fmt.Errorf("no input source switched (KDE: %v; IBus: %v; X11: %v)", kdeErr, ibusErr, x11Err)
 }
 
 // switchLayoutKDE switches the layout through KDE D-Bus.
@@ -145,37 +146,6 @@ func switchLayoutKDE(group uint) error {
 	return nil
 }
 
-// switchLayoutGNOME switches the layout through GNOME Shell D-Bus Eval.
-// It works on GNOME (X11 and Wayland) and updates the layout indicator.
-func switchLayoutGNOME(group uint) error {
-	conn, err := dbus.ConnectSessionBus()
-	if err != nil {
-		return fmt.Errorf("GNOME D-Bus connect: %v", err)
-	}
-	defer conn.Close()
-
-	// JavaScript to switch the InputSource in GNOME Shell.
-	js := fmt.Sprintf(
-		"imports.ui.status.keyboard.getInputSourceManager().inputSources[%d].activate()",
-		group)
-
-	obj := conn.Object("org.gnome.Shell", "/org/gnome/Shell")
-	call := obj.Call("org.gnome.Shell.Eval", 0, js)
-	if call.Err != nil {
-		return fmt.Errorf("GNOME Shell.Eval: %v", call.Err)
-	}
-
-	// Shell.Eval returns (success bool, result string).
-	if len(call.Body) < 1 {
-		return fmt.Errorf("GNOME Shell.Eval: empty response")
-	}
-	success := call.Body[0].(bool)
-	if !success {
-		return fmt.Errorf("GNOME Shell.Eval: returned false (unsafe mode may be disabled)")
-	}
-	return nil
-}
-
 // getKeyCode looks up an evdev key code by name.
 func getKeyCode(keysym string) (uint16, error) {
 	for evdevKeyCode, evdevKeySym := range evdev.KEY {
@@ -190,21 +160,6 @@ func getKeyCode(keysym string) (uint16, error) {
 type message struct {
 	Device *evdev.InputDevice
 	Events []evdev.InputEvent
-}
-
-func getInputDevices() map[string]*evdev.InputDevice {
-	inputDevices := make(map[string]*evdev.InputDevice)
-	devicePaths, err := evdev.ListInputDevicePaths("/dev/input/event*")
-	if err == nil && len(devicePaths) > 0 {
-		for _, devicePath := range devicePaths {
-			device, err := evdev.Open(devicePath)
-			if err != nil {
-				continue
-			}
-			inputDevices[devicePath] = device
-		}
-	}
-	return inputDevices
 }
 
 func isKeyboard(device *evdev.InputDevice) bool {
@@ -246,20 +201,6 @@ func isPointer(device *evdev.InputDevice) bool {
 	return false
 }
 
-// canAccessEvdev checks whether the user can read /dev/input/event*.
-func canAccessEvdev() bool {
-	paths, err := filepath.Glob("/dev/input/event*")
-	if err != nil || len(paths) == 0 {
-		return false
-	}
-	f, err := os.OpenFile(paths[0], os.O_RDONLY, 0)
-	if err != nil {
-		return false
-	}
-	f.Close()
-	return true
-}
-
 // inotifyEv is an inotify event sent over a channel.
 type inotifyEv struct {
 	name string
@@ -269,13 +210,6 @@ type inotifyEv struct {
 // watchDevices scans for keyboards and pointing devices, then uses inotify to track devices
 // being connected or disconnected without polling.
 func watchDevices(ctx context.Context, inbox chan message) {
-	if !canAccessEvdev() {
-		log.Println("evdev: cannot access /dev/input/event*")
-		log.Println("  Add your user to the input group: sudo usermod -aG input $USER")
-		log.Println("  Only XRecord (VNC/X11) is available")
-		return
-	}
-
 	devices := make(map[string]*evdev.InputDevice)
 	deviceLost := make(chan string, 8)
 	addDevice := func(path string, device *evdev.InputDevice) {
@@ -293,9 +227,40 @@ func watchDevices(ctx context.Context, inbox chan message) {
 		go listenEvents(ctx, path, device, keyboard, inbox, deviceLost)
 	}
 
-	// Scan for existing devices.
-	for devicePath, device := range getInputDevices() {
-		addDevice(devicePath, device)
+	paths, err := evdev.ListInputDevicePaths("/dev/input/event*")
+	if err != nil {
+		log.Printf("evdev: list input devices: %v", err)
+	}
+	wayland := isWaylandSession()
+	access := evdevAccess{nodes: len(paths)}
+	for _, path := range paths {
+		device, err := evdev.Open(path)
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				access.denied++
+				if wayland {
+					log.Printf("evdev: cannot open %s: %v", path, err)
+					access.checkInputGroup(path)
+				}
+			} else if wayland && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("evdev: cannot open %s: %v", path, err)
+			}
+			continue
+		}
+		if isKeyboard(device) {
+			access.keyboards++
+		}
+		if isPointer(device) {
+			access.pointers++
+		}
+		addDevice(path, device)
+	}
+	if wayland {
+		if hint := access.waylandHint(); hint != "" {
+			log.Print(hint)
+		}
+	} else if access.keyboards == 0 {
+		log.Print("evdev: no accessible keyboard; XRecord may still capture X11 input")
 	}
 
 	// Use inotify to watch for devices being added or removed.
@@ -518,8 +483,6 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, printMode 
 	}
 }
 
-func prepareInstall() error { return nil }
-
 func inputSourceKeyNames() [2]string { return [2]string{"Left Ctrl", "Right Ctrl"} }
 
 func installAutostart() error {
@@ -561,11 +524,15 @@ func removeAutostart() error {
 
 	err := os.Remove(desktopPath)
 	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("could not remove .desktop file: %v", err)
+		err = fmt.Errorf("could not remove .desktop file: %w", err)
+	} else {
+		fmt.Printf("Autostart removed: %s\n", desktopPath)
+		err = nil
 	}
-
-	fmt.Printf("Autostart removed: %s\n", desktopPath)
-	return nil
+	if extensionErr := uninstallGNOMEExtension(); extensionErr != nil {
+		err = errors.Join(err, fmt.Errorf("could not remove the ctlr GNOME extension: %w", extensionErr))
+	}
+	return err
 }
 
 func startBackground() {
@@ -617,7 +584,7 @@ func printUsage() {
 	fmt.Println("Available commands: install, start, uninstall, stop, console")
 	fmt.Println("start: stop any running instance and start in the background")
 	fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background")
-	fmt.Println("uninstall: remove the autostart entry and stop the running instance")
+	fmt.Println("uninstall: remove autostart and the ctlr GNOME extension, and stop the running instance")
 	fmt.Println("No command or an unknown command: stop any running instance and start in the background")
 	fmt.Println("console: run in the console for debugging")
 }
