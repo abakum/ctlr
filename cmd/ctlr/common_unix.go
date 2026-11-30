@@ -5,8 +5,10 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mitchellh/go-ps"
@@ -24,6 +26,16 @@ var (
 	exe string
 	err error
 )
+
+func startBackground() error {
+	cmd := exec.Command(exe, "--background")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := startBackgroundProcess(cmd, runLog); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
 
 func stopTask() error {
 	processes, err := ps.Processes()

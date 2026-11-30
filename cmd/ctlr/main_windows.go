@@ -21,9 +21,12 @@ const description = "ctlr Keyboard Layout Switcher"
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 0 || args[0] != "--background" {
+		defer beginRun(args)()
+	}
 	err := run(args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		loge("%v", err)
 		var settingsErr hotkeySettingsError
 		if errors.As(err, &settingsErr) {
 			printManualSetup()
@@ -97,7 +100,7 @@ func run(args []string) error {
 			return fmt.Errorf("cannot complete ctlr removal: %w", err)
 		}
 		if dialogErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: cannot open Advanced Key Settings: %v\n", dialogErr)
+			loge("Cannot open Advanced Key Settings: %v", dialogErr)
 			fmt.Println("Open manually: " + HotkeySettingsCommand)
 		}
 		return nil
@@ -138,7 +141,7 @@ func run(args []string) error {
 			}
 		}
 		if err := configureAutostart(exe, true); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: Task Scheduler setup failed; continuing with background launch: %v\n", err)
+			loge("Task Scheduler setup failed; continuing with background launch: %v", err)
 		}
 	}
 	if err := stop(); err != nil {
@@ -159,15 +162,15 @@ func run(args []string) error {
 		fmt.Println("start (or no command) starts ctlr in the background; stop ends it; console runs it in the foreground.")
 	}
 	cmd := exec.Command(exe, "--background")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, NoInheritHandles: true}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("cannot start in the background: %w", err)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	if err := startBackgroundProcess(cmd, runLog); err != nil {
+		return err
 	}
 	defer cmd.Process.Release()
 	fmt.Println("Started in the background.")
 	if command == "install" {
 		if err := OpenHotkeySettings(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: cannot open Advanced Key Settings: %v\n", err)
+			loge("Cannot open Advanced Key Settings: %v", err)
 			fmt.Println("Open manually: " + HotkeySettingsCommand)
 		}
 	}

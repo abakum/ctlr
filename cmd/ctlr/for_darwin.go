@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,7 +33,7 @@ func resolveExe() string {
 		} else if abs, err := filepath.Abs(os.Args[0]); err == nil {
 			return abs
 		}
-		fmt.Println(err)
+		loge("Cannot locate executable: %v", err)
 		os.Exit(1)
 	}
 	return exe
@@ -66,7 +65,7 @@ func playBeep(freq uint) {
 	fmt.Print("\a")
 }
 
-func listenKeyboards(ctx context.Context, keys [2]uint32) error {
+func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inbox := make(chan darwinKeyEvent, 64)
@@ -85,6 +84,7 @@ func listenKeyboards(ctx context.Context, keys [2]uint32) error {
 		return fmt.Errorf("timed out starting the macOS event tap")
 	}
 	var tap darwinTap
+	logSwitchError := retryLog(interactive)
 
 	for {
 		var ev darwinKeyEvent
@@ -104,9 +104,9 @@ func listenKeyboards(ctx context.Context, keys [2]uint32) error {
 			playBeep([2]uint{FreqLeft, FreqRight}[i])
 			name := [2]string{"first input source", "second input source"}[i]
 			if err := switchLayout(uint(i)); err != nil {
-				log.Printf("Cannot select %s: %v", name, err)
+				logSwitchError("Cannot select %s: %v", name, err)
 			} else {
-				log.Printf("Selected %s", name)
+				logo("Selected %s", name)
 			}
 			break
 		}
@@ -180,36 +180,25 @@ func removeAutostart() error {
 	return nil
 }
 
-func startBackground() {
-	cmd := exec.Command(exe, "console")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true,
-	}
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
-	if err := cmd.Start(); err != nil {
-		fmt.Printf("Could not start in the background: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func startConsole(ctx context.Context) {
+func startConsole(ctx context.Context, interactive bool) {
 	keys, err := loadDarwinBindings()
 	if err != nil {
-		log.Fatalf("Cannot load key bindings: %v", err)
+		loge("Cannot load key bindings: %v", err)
+		os.Exit(1)
 	}
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	fmt.Println("Running in the console (CGEventTap)")
-	printInputSourceLabels(darwinKeyNames(keys))
-	fmt.Println("Press Ctrl+C to stop")
-	fmt.Println("Permission required: System Settings → Privacy & Security → Accessibility")
+	if interactive {
+		fmt.Println("Running in the console (CGEventTap)")
+		printInputSourceLabels(darwinKeyNames(keys))
+		fmt.Println("Press Ctrl+C to stop")
+		fmt.Println("Permission required: System Settings → Privacy & Security → Accessibility")
+	}
 
-	if err := listenKeyboards(ctx, keys); err != nil {
-		log.Fatalf("Cannot listen for key taps: %v", err)
+	if err := listenKeyboards(ctx, keys, interactive); err != nil {
+		loge("Cannot listen for key taps: %v", err)
+		os.Exit(1)
 	}
 }
 

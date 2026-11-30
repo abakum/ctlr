@@ -37,7 +37,6 @@ import "C"
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"time"
 	"unsafe"
@@ -90,30 +89,36 @@ func xrecordInputEvent(eventType, detail int) evdev.InputEvent {
 
 // listenX11Record captures X11 key and button events, including VNC/XTest.
 // It blocks and runs in a separate goroutine.
-func listenX11Record(ctx context.Context, inbox chan<- message) {
+func listenX11Record(ctx context.Context, inbox chan<- message, interactive bool) {
 	if os.Getenv("DISPLAY") == "" {
-		log.Println("X11: DISPLAY is not set; XRecord was not started")
+		const message = "X11: DISPLAY is not set; XRecord was not started"
+		if isWaylandSession() {
+			logo(message)
+		} else {
+			loge(message)
+		}
 		return
 	}
 
+	logX11Error := retryLog(interactive)
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("X11: XRecord stopped")
+			logo("X11: XRecord stopped")
 			return
 		default:
 		}
 
 		if err := runX11Record(ctx, inbox); err != nil {
-			log.Printf("X11: %v; restarting in 5 seconds...", err)
+			logX11Error("X11: %v; restarting in 5 seconds...", err)
 			select {
 			case <-ctx.Done():
-				log.Println("X11: XRecord stopped")
+				logo("X11: XRecord stopped")
 				return
 			case <-time.After(5 * time.Second):
 			}
 		} else {
-			log.Println("X11: XRecord finished")
+			logo("X11: XRecord finished")
 			return
 		}
 	}
@@ -162,7 +167,7 @@ func runX11Record(_ context.Context, inbox chan<- message) error {
 	C.XSync(ctrlDisplay, 0)
 
 	x11Chan = inbox
-	log.Printf("X11: XRecord started (version %d.%d)", int(major), int(minor))
+	logo("X11: XRecord started (version %d.%d)", int(major), int(minor))
 
 	ret := C.enable_xrecord(dataDisplay, xrCtx)
 	if ret == 0 {

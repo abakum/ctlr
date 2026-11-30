@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,7 +33,7 @@ func resolveExe() string {
 		} else if abs, err := filepath.Abs(os.Args[0]); err == nil {
 			return abs
 		}
-		fmt.Println(err)
+		loge("Cannot locate executable: %v", err)
 		os.Exit(1)
 	}
 	return exe
@@ -79,6 +78,10 @@ var switchMethod string
 // switchLayoutFunc caches the first successful layout switching method.
 var switchLayoutFunc func(uint) error
 
+func logSwitchMethod() {
+	logo("Layout switching method: %s", switchMethod)
+}
+
 // GNOME probes its extensions on each tap, even while using its X11 fallback.
 // Other sessions try KDE, standalone IBus, and X11 in that order.
 func switchLayout(group uint) error {
@@ -91,7 +94,7 @@ func switchLayout(group uint) error {
 	if kdeErr == nil {
 		switchMethod = "KDE"
 		switchLayoutFunc = switchLayoutKDE
-		log.Printf("Layout switching method: %s", switchMethod)
+		logSwitchMethod()
 		return nil
 	}
 
@@ -111,7 +114,7 @@ func switchLayout(group uint) error {
 	if ibusErr == nil {
 		switchMethod = "IBus"
 		switchLayoutFunc = switchLayoutIBus
-		log.Printf("Layout switching method: %s", switchMethod)
+		logSwitchMethod()
 		return nil
 	}
 	if errors.Is(ibusErr, errIBusSourceMissing) {
@@ -123,7 +126,7 @@ func switchLayout(group uint) error {
 	if x11Err == nil {
 		switchMethod = "setxkbmap"
 		switchLayoutFunc = switchLayoutSetxkbmap
-		log.Printf("Layout switching method: %s", switchMethod)
+		logSwitchMethod()
 		return nil
 	}
 
@@ -222,14 +225,14 @@ func watchDevices(ctx context.Context, inbox chan message) {
 		if keyboard {
 			kind = "Keyboard"
 		}
-		log.Printf("%s: %s (%s)", kind, device.Name, path)
+		logo("%s: %s (%s)", kind, device.Name, path)
 		devices[path] = device
 		go listenEvents(ctx, path, device, keyboard, inbox, deviceLost)
 	}
 
 	paths, err := evdev.ListInputDevicePaths("/dev/input/event*")
 	if err != nil {
-		log.Printf("evdev: list input devices: %v", err)
+		loge("evdev: list input devices: %v", err)
 	}
 	wayland := isWaylandSession()
 	access := evdevAccess{nodes: len(paths)}
@@ -238,12 +241,10 @@ func watchDevices(ctx context.Context, inbox chan message) {
 		if err != nil {
 			if errors.Is(err, os.ErrPermission) {
 				access.denied++
-				if wayland {
-					log.Printf("evdev: cannot open %s: %v", path, err)
-					access.checkInputGroup(path)
-				}
-			} else if wayland && !errors.Is(err, os.ErrNotExist) {
-				log.Printf("evdev: cannot open %s: %v", path, err)
+				loge("evdev: cannot open %s: %v", path, err)
+				access.checkInputGroup(path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				loge("evdev: cannot open %s: %v", path, err)
 			}
 			continue
 		}
@@ -257,16 +258,16 @@ func watchDevices(ctx context.Context, inbox chan message) {
 	}
 	if wayland {
 		if hint := access.waylandHint(); hint != "" {
-			log.Print(hint)
+			loge("%s", hint)
 		}
 	} else if access.keyboards == 0 {
-		log.Print("evdev: no accessible keyboard; XRecord may still capture X11 input")
+		loge("evdev: no accessible keyboard; XRecord may still capture X11 input")
 	}
 
 	// Use inotify to watch for devices being added or removed.
 	fd, err := unix.InotifyInit()
 	if err != nil {
-		log.Printf("evdev: inotify: %v", err)
+		loge("evdev: inotify: %v", err)
 		return
 	}
 	defer unix.Close(fd)
@@ -274,7 +275,7 @@ func watchDevices(ctx context.Context, inbox chan message) {
 	_, err = unix.InotifyAddWatch(fd, "/dev/input",
 		unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_TO)
 	if err != nil {
-		log.Printf("evdev: inotify: %v", err)
+		loge("evdev: inotify: %v", err)
 		return
 	}
 
@@ -345,7 +346,7 @@ func listenEvents(ctx context.Context, name string, device *evdev.InputDevice, k
 			case <-ctx.Done():
 				// Normal shutdown.
 			default:
-				log.Printf("Input device %s disconnected", device.Name)
+				logo("Input device %s disconnected", device.Name)
 				deviceLost <- name
 			}
 			return
@@ -417,11 +418,12 @@ func trackCtrlTap(pending int, ev evdev.InputEvent, leftCode, rightCode uint16) 
 	}
 }
 
-func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, printMode bool) {
+func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactive bool) {
 	inbox := make(chan message, 8)
 
 	go watchDevices(ctx, inbox)
-	go listenX11Record(ctx, inbox)
+	go listenX11Record(ctx, inbox, interactive)
+	logSwitchError := retryLog(interactive)
 
 	var useGroup int
 	var prevKey evdev.InputEvent
@@ -436,8 +438,8 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, printMode 
 		}
 		for _, ev := range msg.Events {
 			if cancelsCtrlTap(ev) {
-				if printMode && useGroup != 0 {
-					log.Println("Mouse button or scroll canceled the Ctrl tap")
+				if interactive && useGroup != 0 {
+					logo("Mouse button or scroll canceled the Ctrl tap")
 				}
 				useGroup, _ = trackCtrlTap(useGroup, ev, leftCode, rightCode)
 				continue
@@ -453,12 +455,12 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, printMode 
 			prevKey = ev
 			prevKeyTime = now
 
-			if printMode && (ev.Code == leftCode || ev.Code == rightCode) {
+			if interactive && (ev.Code == leftCode || ev.Code == rightCode) {
 				name := "X11"
 				if msg.Device != nil {
 					name = msg.Device.Name
 				}
-				log.Printf("%s type:%v code:%v(%s) %s", name, ev.Type, ev.Code, keyName(ev.Code), valueName(ev.Value))
+				logo("%s type:%v code:%v(%s) %s", name, ev.Type, ev.Code, keyName(ev.Code), valueName(ev.Value))
 			}
 
 			var completed int
@@ -467,16 +469,16 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, printMode 
 			case 1:
 				playBeep(FreqLeft)
 				if err := switchLayout(0); err != nil {
-					log.Printf("First input source: %v", err)
+					logSwitchError("Cannot select first input source: %v", err)
 				} else {
-					log.Println("Selected first input source")
+					logo("Selected first input source")
 				}
 			case 2:
 				playBeep(FreqRight)
 				if err := switchLayout(1); err != nil {
-					log.Printf("Second input source: %v", err)
+					logSwitchError("Cannot select second input source: %v", err)
 				} else {
-					log.Println("Selected second input source")
+					logo("Selected second input source")
 				}
 			}
 		}
@@ -535,30 +537,17 @@ func removeAutostart() error {
 	return err
 }
 
-func startBackground() {
-	cmd := exec.Command(exe, "console")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true,
-	}
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
-	if err := cmd.Start(); err != nil {
-		fmt.Printf("Could not start in the background: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func startConsole(ctx context.Context) {
+func startConsole(ctx context.Context, interactive bool) {
 	// Look up the key codes.
 	leftCode, err := getKeyCode("LEFTCTRL")
 	if err != nil {
-		log.Fatalf("LEFTCTRL key code not found: %v", err)
+		loge("LEFTCTRL key code not found: %v", err)
+		os.Exit(1)
 	}
 	rightCode, err := getKeyCode("RIGHTCTRL")
 	if err != nil {
-		log.Fatalf("RIGHTCTRL key code not found: %v", err)
+		loge("RIGHTCTRL key code not found: %v", err)
+		os.Exit(1)
 	}
 
 	fmt.Printf("LEFTCTRL=%d RIGHTCTRL=%d\n", leftCode, rightCode)
@@ -573,18 +562,25 @@ func startConsole(ctx context.Context) {
 		os.Exit(0)
 	}()
 
-	fmt.Println("Running in the console (evdev)")
-	printInputSourceLabels(inputSourceKeyNames())
-	fmt.Println("Press Ctrl+C to stop")
+	if interactive {
+		fmt.Println("Running in the console (evdev)")
+		printInputSourceLabels(inputSourceKeyNames())
+		fmt.Println("Press Ctrl+C to stop")
+	}
 
-	listenKeyboards(ctx, leftCode, rightCode, true)
+	listenKeyboards(ctx, leftCode, rightCode, interactive)
 }
 
 func printUsage() {
 	fmt.Println("Available commands: install, start, uninstall, stop, console")
 	fmt.Println("start: stop any running instance and start in the background")
-	fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background")
-	fmt.Println("uninstall: remove autostart and the ctlr GNOME extension, and stop the running instance")
+	if _, gnome := inputSourceDesktop(); gnome {
+		fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background, prompts to install or enable the input source GNOME extension if needed.")
+		fmt.Println("uninstall: remove autostart and the ctlr GNOME extension, and stop the running instance")
+	} else {
+		fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background.")
+		fmt.Println("uninstall: remove autostart and stop the running instance")
+	}
 	fmt.Println("No command or an unknown command: stop any running instance and start in the background")
 	fmt.Println("console: run in the console for debugging")
 }

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,7 +154,7 @@ func switchLayoutGNOME(group uint) error {
 			return fmt.Errorf("GNOME input source extension unavailable; run ctlr install: %w (X11 fallback: %v)", err, fallbackErr)
 		}
 		if switchMethod != "GNOME X11 fallback" {
-			log.Print("Using X11 fallback; the GNOME indicator may not update. Run ctlr install to configure the extension.")
+			logo("Using X11 fallback; the GNOME indicator may not update. Run ctlr install to configure the extension.")
 			switchMethod = "GNOME X11 fallback"
 		}
 		return nil
@@ -169,7 +168,7 @@ func switchLayoutGNOME(group uint) error {
 	}
 	if switchMethod != "GNOME input source extension" {
 		switchMethod = "GNOME input source extension"
-		log.Printf("Layout switching method: %s", switchMethod)
+		logSwitchMethod()
 	}
 	return nil
 }

@@ -29,6 +29,17 @@ key when it can be read from the current session.
 Use `ctlr install` to set up autostart and start the program, and `ctlr uninstall`
 to remove autostart and stop it. On Windows the executable is `ctlr.exe`.
 
+`ctlr` records its most recent invocation in a log file:
+`~/.local/state/ctlr/ctlr.log` (`$XDG_STATE_HOME/ctlr/ctlr.log`) on Linux,
+`~/Library/Logs/ctlr.log` on macOS, and `%LocalAppData%\ctlr\ctlr.log` on
+Windows. Every user command, including `console` and a launch without arguments,
+shows the previous log, then replaces it with the current timestamp and arguments.
+Errors follow the header; an internal background process inherits the log without
+replacing it. If the file is unavailable, the switcher still starts. Routine
+switching and key tracing are only shown by `ctlr console`. In the background,
+repeated XRecord and layout-switching errors are logged once per category;
+other startup errors are always reported.
+
 When migrating, stop EnRu or c1c2 and disable its old autostart before
 starting `ctlr`. Do not run both switchers at the same time.
 

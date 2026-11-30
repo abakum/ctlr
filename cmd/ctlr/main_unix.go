@@ -9,6 +9,11 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--background" {
+		startConsole(context.Background(), false)
+		return
+	}
+	defer beginRun(os.Args[1:])()
 	exe = resolveExe()
 
 	printVersionInfo()
@@ -17,35 +22,43 @@ func main() {
 		switch os.Args[1] {
 		case "install":
 			if err := prepareInstall(); err != nil {
-				fmt.Fprintf(os.Stderr, "Cannot prepare installation: %v\n", err)
+				loge("Cannot prepare installation: %v", err)
 				os.Exit(1)
 			}
 			if err := installAutostart(); err != nil {
-				fmt.Printf("Cannot configure autostart: %v\n", err)
+				loge("Cannot configure autostart: %v", err)
 			}
 			fallthrough
 		case "start":
 		case "uninstall":
 			if err := removeAutostart(); err != nil {
-				fmt.Printf("Cannot remove autostart: %v\n", err)
+				loge("Cannot remove autostart: %v", err)
 			}
 			fallthrough
 		case "stop":
 			if err := stopTask(); err != nil {
-				fmt.Printf("Cannot stop: %v\n", err)
+				loge("Cannot stop: %v", err)
 			}
 			return
 		case "console":
-			stopTask()
+			if err := stopTask(); err != nil {
+				loge("Cannot stop: %v", err)
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			startConsole(ctx)
+			startConsole(ctx, true)
 			return
 		}
 	}
 
 	printUsage()
-	startBackground()
+	if err := stopTask(); err != nil {
+		loge("Cannot stop: %v", err)
+	}
+	if err := startBackground(); err != nil {
+		loge("%v", err)
+		os.Exit(1)
+	}
 
 	fmt.Println("Started in the background.")
 	printInputSourceLabels(inputSourceKeyNames())
