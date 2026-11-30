@@ -16,8 +16,9 @@ Makefile puts executables under `dist/`. With the corresponding build
 prerequisites in place, use `go install ./cmd/ctlr` to install for your own OS.
 
 For ALT Linux p10 (x86-64), run `make ip10` to prepare the Docker build image
-and `make p10` to build `dist/p10/ctlr`. The executable requires
-glibc 2.32 and the `libX11` and `libXtst` runtime packages.
+and `make p10` to build `dist/p10/ctlr`. This is a local build, not a GitHub
+Actions release target. The executable requires glibc 2.32 and the `libX11`
+and `libXtst` runtime packages.
 
 ## Run
 
@@ -83,11 +84,11 @@ the Startup shortcut and opens Advanced Key Settings without clearing bindings.
 
 ## Release
 
-In GitHub, open **Actions > Build and Release > Run workflow**. Choose
-`all`, `linux`, `p10`, `windows`, `macos-amd64`, or `macos-arm64`.
-The default `snapshot` mode saves archives under the workflow run and does not
-publish a release. A full build produces six archives: Linux x86-64, ALT Linux
-p10 x86-64, Windows x86-64 and x86, and macOS Intel and Apple Silicon.
+In GitHub, open **Actions > Build and Release > Run workflow**. The release
+checkbox and all five platform checkboxes are selected by default: Linux
+x86-64, Windows x86-64 and x86, and macOS Intel and Apple Silicon. To save
+artifacts without publishing, clear the release checkbox and leave at least
+one platform selected. Publishing requires all five platforms.
 
 To prepare and publish a release:
 
@@ -97,21 +98,21 @@ To prepare and publish a release:
    pushes only the new tag to `origin`. To set a specific version, use
    `make bump VERSION=0.8.0`. The command does not push the branch. If the push
    fails, retry it with `git push origin refs/tags/v0.7.7-lw`, substituting your tag.
-2. In **Build and Release**, select that tag as the ref, then choose `all` and
-   `release`. After all builds and checks pass, the workflow publishes the six
-   archives and `SHA256SUMS`. It does not overwrite an existing release. To
+2. In **Build and Release**, select that tag as the ref and leave release and
+   all five platforms checked. After all builds and checks pass, the workflow
+   publishes the five archives and `SHA256SUMS`. It does not overwrite an existing release. To
    select the tag explicitly from the CLI, use
-   `gh workflow run build.yml --ref v0.7.7-lw -f build_target=all -f build_type=release`.
+   `gh workflow run build.yml --ref v0.7.7-lw -f release=true`.
 
 If a tagged build failed and no GitHub Release exists for that tag, push the
 fix to a branch without changing `VERSION`. Run **Build and Release** on that
-branch with `all`, `release`, and `recover_tag` enabled. For example:
+branch with all platforms, `release`, and `recover_tag` enabled. For example:
 
 ```sh
-gh workflow run build.yml --ref main -f build_target=all -f build_type=release -f recover_tag=true
+gh workflow run build.yml --ref main -f release=true -f recover_tag=true
 ```
 
-After all six archives are built and checked, the workflow moves the existing
+After all five archives are built and checked, the workflow moves the existing
 tag to the fixed commit before publishing. It refuses to move a tag with an
 existing release (including a draft) or one that changed during the build. If
 publishing fails after the move, retry the normal release on the updated tag.

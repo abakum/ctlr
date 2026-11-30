@@ -90,4 +90,4 @@ bump:
 	if ! git -c push.followTags=false push origin "$$ref:$$ref"; then \
 		echo "Commit and local tag $$tag were kept. To retry: git push origin $$ref" >&2; exit 1; \
 	fi; \
-	echo "Pushed $$tag. Run Build and Release for this tag with build_target=all and build_type=release."
+	echo "Pushed $$tag. Run Build and Release for this tag with release and all platforms selected."

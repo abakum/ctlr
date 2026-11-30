@@ -3,18 +3,30 @@ name: Build and Release
 on:
   workflow_dispatch:
     inputs:
-      build_target:
-        description: Platform to build
-        type: choice
-        required: true
-        default: all
-        options: [all, linux, p10, windows, macos-amd64, macos-arm64]
-      build_type:
-        description: Save workflow artifacts or publish an existing tag
-        type: choice
-        required: true
-        default: snapshot
-        options: [snapshot, release]
+      release:
+        description: Publish a GitHub Release (requires all platforms)
+        type: boolean
+        default: true
+      linux:
+        description: Linux x86-64
+        type: boolean
+        default: true
+      windows_amd64:
+        description: Windows x86-64
+        type: boolean
+        default: true
+      windows_386:
+        description: Windows x86
+        type: boolean
+        default: true
+      macos_amd64:
+        description: macOS Intel
+        type: boolean
+        default: true
+      macos_arm64:
+        description: macOS Apple Silicon
+        type: boolean
+        default: true
       recover_tag:
         description: Move an existing tag with no GitHub Release after a successful full build
         type: boolean
@@ -41,8 +53,8 @@ jobs:
         id: metadata
         shell: bash
         env:
-          BUILD_TARGET: ${{ inputs.build_target }}
-          BUILD_TYPE: ${{ inputs.build_type }}
+          RELEASE: ${{ inputs.release }}
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
           RECOVER_TAG: ${{ inputs.recover_tag }}
         run: |
           set -euo pipefail
@@ -51,49 +63,44 @@ jobs:
           tag=v$version-lw
           prefix=ctlr-$version
           previous_tag_object=
-          if [[ "$RECOVER_TAG" == true && "$BUILD_TYPE" != release ]]; then
+          if [[ "$RECOVER_TAG" == true && "$RELEASE" != true ]]; then
             echo 'Tag recovery is only available for a release.' >&2
             exit 1
           fi
-          case "$BUILD_TYPE" in
-            snapshot) ;;
-            release)
-              if [[ "$BUILD_TARGET" != all ]]; then
-                echo 'A release requires build_target=all.' >&2
-                exit 1
-              fi
-              refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
-              # Prefer the peeled commit for annotated tags.
-              tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$refs")
-              if [[ "$tag_sha" != "$sha" ]]; then
-                if [[ "$RECOVER_TAG" != true || -z "$tag_sha" ]]; then
-                  echo "Published tag $tag must point to $sha. To recover an existing unpublished tag, enable recover_tag." >&2
-                  exit 1
-                fi
-                previous_tag_object=$(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$refs")
-                test -n "$previous_tag_object"
-                echo "Recovery requested for $tag. The publish job will check for an existing release before moving the tag."
-              fi
-              ;;
-            *) echo "Unknown build type: $BUILD_TYPE" >&2; exit 1 ;;
-          esac
-          matrix=$(jq -c --arg target "$BUILD_TARGET" '
-            {include: map(select($target == "all" or .target == $target))}
-            | select(.include | length > 0)
+          matrix=$(jq -c --argjson enabled "$BUILD_INPUTS" '
+            {include: map(select($enabled[.input] == true) | del(.input))}
           ' <<'JSON'
           [
-            {"target":"linux", "platform":"linux-amd64", "runner":"ubuntu-24.04", "arch":"amd64", "ext":"tar.gz"},
-            {"target":"p10", "platform":"linux-alt-p10-amd64", "runner":"ubuntu-24.04", "arch":"amd64", "ext":"tar.gz"},
-            {"target":"windows", "platform":"windows-amd64", "runner":"windows-2022", "arch":"amd64", "ext":"zip"},
-            {"target":"windows", "platform":"windows-386", "runner":"windows-2022", "arch":"386", "ext":"zip"},
-            {"target":"macos-amd64", "platform":"macos-amd64", "runner":"macos-15-intel", "arch":"amd64", "ext":"tar.gz"},
-            {"target":"macos-arm64", "platform":"macos-arm64", "runner":"macos-15", "arch":"arm64", "ext":"tar.gz"}
+            {"input":"linux", "target":"linux", "platform":"linux-amd64", "runner":"ubuntu-24.04", "arch":"amd64", "ext":"tar.gz"},
+            {"input":"windows_amd64", "target":"windows", "platform":"windows-amd64", "runner":"windows-2022", "arch":"amd64", "ext":"zip"},
+            {"input":"windows_386", "target":"windows", "platform":"windows-386", "runner":"windows-2022", "arch":"386", "ext":"zip"},
+            {"input":"macos_amd64", "target":"macos-amd64", "platform":"macos-amd64", "runner":"macos-15-intel", "arch":"amd64", "ext":"tar.gz"},
+            {"input":"macos_arm64", "target":"macos-arm64", "platform":"macos-arm64", "runner":"macos-15", "arch":"arm64", "ext":"tar.gz"}
           ]
           JSON
           )
-          if [[ -z "$matrix" ]]; then
-            echo "Unknown build target: $BUILD_TARGET" >&2
+          selected=$(jq '.include | length' <<< "$matrix")
+          if [[ "$selected" == 0 ]]; then
+            echo 'Select at least one platform.' >&2
             exit 1
+          fi
+          if [[ "$RELEASE" == true ]]; then
+            if [[ "$selected" != 5 ]]; then
+              echo 'A release requires all five platforms. Disable release to build a subset.' >&2
+              exit 1
+            fi
+            refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+            # Prefer the peeled commit for annotated tags.
+            tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$refs")
+            if [[ "$tag_sha" != "$sha" ]]; then
+              if [[ "$RECOVER_TAG" != true || -z "$tag_sha" ]]; then
+                echo "Published tag $tag must point to $sha. To recover an existing unpublished tag, enable recover_tag." >&2
+                exit 1
+              fi
+              previous_tag_object=$(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$refs")
+              test -n "$previous_tag_object"
+              echo "Recovery requested for $tag. The publish job will check for an existing release before moving the tag."
+            fi
           fi
           printf 'sha=%s\ntag=%s\nasset_prefix=%s\nmatrix=%s\nprevious_tag_object=%s\n' "$sha" "$tag" "$prefix" "$matrix" "$previous_tag_object" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
@@ -124,7 +131,6 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-go@v5
-        if: matrix.target != 'p10'
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -142,28 +148,6 @@ jobs:
           file dist/linux/ctlr
           readelf --version-info dist/linux/ctlr
           tar -czf "$ARCHIVE" -C dist/linux ctlr -C "$GITHUB_WORKSPACE" LICENSE
-
-      - name: Build and smoke-test ALT Linux p10
-        if: matrix.target == 'p10'
-        shell: bash
-        env:
-          LC_ALL: C
-        run: |
-          set -euo pipefail
-          make ip10
-          make p10
-          readelf -h dist/p10/ctlr | grep -F 'Advanced Micro Devices X86-64'
-          versions=$(readelf --version-info dist/p10/ctlr)
-          max_glibc=$(grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' <<< "$versions" | sed 's/^GLIBC_//' | sort -V | tail -n 1)
-          echo "Highest required glibc symbol version: $max_glibc"
-          if [[ $(printf '%s\n' "$max_glibc" 2.32 | sort -V | tail -n 1) != 2.32 ]]; then
-            echo 'ALT p10 requires glibc compatibility with 2.32 or earlier.' >&2
-            exit 1
-          fi
-          docker run --rm --platform linux/amd64 \
-            --mount "type=bind,source=$PWD/dist/p10,target=/out,readonly" \
-            ctlr-build:p10 /out/ctlr stop
-          tar -czf "$ARCHIVE" -C dist/p10 ctlr -C "$GITHUB_WORKSPACE" LICENSE
 
       - name: Build and test Windows
         if: matrix.target == 'windows'
@@ -204,7 +188,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: inputs.build_type == 'release' && inputs.build_target == 'all'
+    if: inputs.release
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -249,8 +233,8 @@ jobs:
             cp "artifacts/$platform/$archive" "release-assets/$archive"
             archives+=("$archive")
           done < <(jq -r '.include[] | [.platform, .ext] | @tsv' <<< "$MATRIX")
-          if [[ ${#archives[@]} != 6 ]]; then
-            echo 'Expected six release archives.' >&2
+          if [[ ${#archives[@]} != 5 ]]; then
+            echo 'Expected five release archives.' >&2
             exit 1
           fi
           cd release-assets
