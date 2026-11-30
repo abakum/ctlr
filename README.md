@@ -83,13 +83,33 @@ the Startup shortcut and opens Advanced Key Settings without clearing bindings.
 
 ## Release
 
-1. Edit `cmd/ctlr/VERSION` (format `X.Y.Z`).
-2. Run `make resources` to regenerate the two Windows `.syso` files. This uses
-   the same version as the CLI and requires Go, GNU Make, and a POSIX shell.
-3. Review and commit `VERSION` and both generated files.
-4. Run `make release` in the clean worktree. It rechecks the resources and sets
-   the local `vX.Y.Z-lw` tag on `HEAD`. It never moves an existing tag or pushes
-   it; publishing the tag is a separate action.
+In GitHub, open **Actions > Build and Release > Run workflow**. Choose
+`all`, `linux`, `p10`, `windows`, `macos-amd64`, or `macos-arm64`.
+The default `snapshot` mode saves archives under the workflow run and does not
+publish a release. A full build produces six archives: Linux x86-64, ALT Linux
+p10 x86-64, Windows x86-64 and x86, and macOS Intel and Apple Silicon.
+
+To prepare and publish a release:
+
+1. From a clean worktree on a branch, run `make bump`. It increments the patch
+   component of `cmd/ctlr/VERSION` (for example, `0.7.6` to `0.7.7`), regenerates
+   the Windows resources, commits just those three files, and creates and
+   pushes only the new tag to `origin`. To set a specific version, use
+   `make bump VERSION=0.8.0`. The command does not push the branch. If the push
+   fails, retry it with `git push origin refs/tags/v0.7.7-lw`, substituting your tag.
+2. In **Build and Release**, select that tag as the ref, then choose `all` and
+   `release`. After all builds and checks pass, the workflow publishes the six
+   archives and `SHA256SUMS`. It does not overwrite an existing release. To
+   select the tag explicitly from the CLI, use
+   `gh workflow run build.yml --ref v0.7.7-lw -f build_target=all -f build_type=release`.
+
+For a manual release, edit `cmd/ctlr/VERSION`, run `make resources`, review and
+commit the three files, then run `make release` to create the local tag without
+pushing it. These commands require Go, GNU Make, and a POSIX shell.
+
+Windows executables are not Authenticode-signed and macOS executables are not
+Developer ID-signed or notarized. SmartScreen or Gatekeeper may warn or block
+them. The builds do not test keyboard capture in a live desktop session.
 
 Linux and macOS are based on `cmd/EnRu`, and Windows on `cmd/c1c2`, from
 [EnRu at 8fe887a](https://github.com/abakum/EnRu/tree/8fe887abb2f4c6cab1c01c20aae02ee79d4e2eea).
