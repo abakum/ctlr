@@ -1,0 +1,42 @@
+{
+  "RT_GROUP_ICON": {
+    "#1": {
+      "0000": [
+        "256x256.png",
+        "96x96.png",
+        "64x64.png",
+        "48x48.png",
+        "40x40.png",
+        "32x32.png",
+        "24x24.png",
+        "20x20.png",
+        "16x16.png"
+      ]
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "minimum-os": "win7",
+        "execution-level": "highest available",
+        "dpi-awareness": "system"
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "info": {
+          "0409": {
+            "CompanyName": "Abakum",
+            "FileDescription": "ctlr Keyboard Layout Switcher",
+            "InternalName": "ctlr",
+            "LegalCopyright": "Copyright Abakum",
+            "OriginalFilename": "ctlr.exe",
+            "ProductName": "ctlr"
+          }
+        }
+      }
+    }
+  }
+}
