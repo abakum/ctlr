@@ -103,6 +103,19 @@ To prepare and publish a release:
    select the tag explicitly from the CLI, use
    `gh workflow run build.yml --ref v0.7.7-lw -f build_target=all -f build_type=release`.
 
+If a tagged build failed and no GitHub Release exists for that tag, push the
+fix to a branch without changing `VERSION`. Run **Build and Release** on that
+branch with `all`, `release`, and `recover_tag` enabled. For example:
+
+```sh
+gh workflow run build.yml --ref main -f build_target=all -f build_type=release -f recover_tag=true
+```
+
+After all six archives are built and checked, the workflow moves the existing
+tag to the fixed commit before publishing. It refuses to move a tag with an
+existing release (including a draft) or one that changed during the build. If
+publishing fails after the move, retry the normal release on the updated tag.
+
 For a manual release, edit `cmd/ctlr/VERSION`, run `make resources`, review and
 commit the three files, then run `make release` to create the local tag without
 pushing it. These commands require Go, GNU Make, and a POSIX shell.

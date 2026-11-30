@@ -15,6 +15,10 @@ on:
         required: true
         default: snapshot
         options: [snapshot, release]
+      recover_tag:
+        description: Move an existing tag with no GitHub Release after a successful full build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +30,7 @@ jobs:
     outputs:
       sha: ${{ steps.metadata.outputs.sha }}
       tag: ${{ steps.metadata.outputs.tag }}
+      previous_tag_object: ${{ steps.metadata.outputs.previous_tag_object }}
       asset_prefix: ${{ steps.metadata.outputs.asset_prefix }}
       matrix: ${{ steps.metadata.outputs.matrix }}
     steps:
@@ -38,14 +43,20 @@ jobs:
         env:
           BUILD_TARGET: ${{ inputs.build_target }}
           BUILD_TYPE: ${{ inputs.build_type }}
+          RECOVER_TAG: ${{ inputs.recover_tag }}
         run: |
           set -euo pipefail
           version=$(make --no-print-directory print-version)
           sha=$(git rev-parse HEAD)
           tag=v$version-lw
           prefix=ctlr-$version
+          previous_tag_object=
+          if [[ "$RECOVER_TAG" == true && "$BUILD_TYPE" != release ]]; then
+            echo 'Tag recovery is only available for a release.' >&2
+            exit 1
+          fi
           case "$BUILD_TYPE" in
-            snapshot) prefix=$prefix-${sha:0:12} ;;
+            snapshot) ;;
             release)
               if [[ "$BUILD_TARGET" != all ]]; then
                 echo 'A release requires build_target=all.' >&2
@@ -55,8 +66,13 @@ jobs:
               # Prefer the peeled commit for annotated tags.
               tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$refs")
               if [[ "$tag_sha" != "$sha" ]]; then
-                echo "Published tag $tag must point to $sha." >&2
-                exit 1
+                if [[ "$RECOVER_TAG" != true || -z "$tag_sha" ]]; then
+                  echo "Published tag $tag must point to $sha. To recover an existing unpublished tag, enable recover_tag." >&2
+                  exit 1
+                fi
+                previous_tag_object=$(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$refs")
+                test -n "$previous_tag_object"
+                echo "Recovery requested for $tag. The publish job will check for an existing release before moving the tag."
               fi
               ;;
             *) echo "Unknown build type: $BUILD_TYPE" >&2; exit 1 ;;
@@ -79,7 +95,7 @@ jobs:
             echo "Unknown build target: $BUILD_TARGET" >&2
             exit 1
           fi
-          printf 'sha=%s\ntag=%s\nasset_prefix=%s\nmatrix=%s\n' "$sha" "$tag" "$prefix" "$matrix" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\ntag=%s\nasset_prefix=%s\nmatrix=%s\nprevious_tag_object=%s\n' "$sha" "$tag" "$prefix" "$matrix" "$previous_tag_object" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -212,9 +228,16 @@ jobs:
           SHA: ${{ needs.prepare.outputs.sha }}
           ASSET_PREFIX: ${{ needs.prepare.outputs.asset_prefix }}
           MATRIX: ${{ needs.prepare.outputs.matrix }}
+          PREVIOUS_TAG_OBJECT: ${{ needs.prepare.outputs.previous_tag_object }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # List releases with write access so drafts also block recovery. API failures must not look like absence.
+          release_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<< "$release_tags"; then
+            if [[ -n "$PREVIOUS_TAG_OBJECT" ]]; then
+              echo "Release $TAG already exists; refusing to move its tag." >&2
+              exit 1
+            fi
             echo "Release $TAG already exists; leaving it unchanged."
             exit 0
           fi
@@ -230,13 +253,34 @@ jobs:
             echo 'Expected six release archives.' >&2
             exit 1
           fi
-          refs=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
-          tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$refs")
-          if [[ "$tag_sha" != "$SHA" ]]; then
-            echo "Published tag $TAG no longer points to $SHA." >&2
-            exit 1
-          fi
           cd release-assets
           sha256sum "${archives[@]}" > SHA256SUMS
+          ref=refs/tags/$TAG
+          refs=$(git ls-remote --tags origin "$ref" "$ref^{}")
+          tag_object=$(awk -v ref="$ref" '$2 == ref {print $1}' <<< "$refs")
+          if [[ -n "$PREVIOUS_TAG_OBJECT" && "$tag_object" != "$PREVIOUS_TAG_OBJECT" ]]; then
+            echo "Tag $TAG changed during the build; refusing recovery." >&2
+            exit 1
+          fi
+          tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$refs")
+          if [[ "$tag_sha" != "$SHA" ]]; then
+            if [[ -z "$PREVIOUS_TAG_OBJECT" ]]; then
+              echo "Tag $TAG no longer points to $SHA." >&2
+              exit 1
+            fi
+            release_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+            if grep -Fxq -- "$TAG" <<< "$release_tags"; then
+              echo "Release $TAG already exists; refusing to move its tag." >&2
+              exit 1
+            fi
+            git -c push.followTags=false push --force-with-lease="$ref:$PREVIOUS_TAG_OBJECT" origin "$SHA:$ref"
+            echo "Moved unpublished tag $TAG to $SHA."
+          fi
+          refs=$(git ls-remote --tags origin "$ref" "$ref^{}")
+          tag_sha=$(awk '/\^\{\}$/ {peeled=$1} !/\^\{\}$/ {direct=$1} END {print (peeled ? peeled : direct)}' <<< "$refs")
+          if [[ "$tag_sha" != "$SHA" ]]; then
+            echo "Tag $TAG no longer points to $SHA." >&2
+            exit 1
+          fi
           gh release create "$TAG" "${archives[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "ctlr $TAG" --generate-notes
