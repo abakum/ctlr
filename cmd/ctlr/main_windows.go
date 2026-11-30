@@ -13,8 +13,6 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/go-ole/go-ole"
-	"github.com/go-ole/go-ole/oleutil"
 	ps "github.com/mitchellh/go-ps"
 	"golang.org/x/sys/windows"
 )
@@ -140,7 +138,7 @@ func run(args []string) error {
 			}
 		}
 		if err := configureAutostart(exe, true); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: Startup setup failed; continuing with background launch: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: Task Scheduler setup failed; continuing with background launch: %v\n", err)
 		}
 	}
 	if err := stop(); err != nil {
@@ -155,8 +153,8 @@ func run(args []string) error {
 
 	if command != "install" {
 		fmt.Println("Commands: install, start, uninstall, stop, console")
-		fmt.Println("install adds missing direct shortcuts for the first two layouts, adds a Startup shortcut, and starts ctlr.")
-		fmt.Println("uninstall stops ctlr, removes its Startup shortcut, and opens Advanced Key Settings without changing bindings.")
+		fmt.Println("install adds missing direct shortcuts for the first two layouts, schedules ctlr at sign-in, and starts ctlr.")
+		fmt.Println("uninstall stops ctlr, removes its scheduled task, and opens Advanced Key Settings without changing bindings.")
 		fmt.Println("When switching from EnRu or c1c2, stop the old switcher and disable its autostart before running ctlr.")
 		fmt.Println("start (or no command) starts ctlr in the background; stop ends it; console runs it in the foreground.")
 	}
@@ -202,99 +200,6 @@ func stopTask(name string) error {
 		fmt.Println("No other ctlr instance is running.")
 	}
 	return nil
-}
-
-func configureAutostart(exe string, install bool) error {
-	var flags uint32
-	if install {
-		flags = windows.KF_FLAG_CREATE
-	}
-	dir, err := windows.KnownFolderPath(windows.FOLDERID_Startup, flags)
-	if err != nil {
-		if !install && (errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND)) {
-			return nil
-		}
-		return fmt.Errorf("cannot locate the Startup folder: %w", err)
-	}
-	path := filepath.Join(dir, "ctlr.lnk")
-	if install {
-		if err := createStartupShortcut(path, exe); err != nil {
-			return fmt.Errorf("cannot create Startup shortcut %q: %w", path, err)
-		}
-		fmt.Printf("Installed Startup shortcut: %s\n", path)
-		return nil
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("cannot remove Startup shortcut: %w", err)
-	}
-	fmt.Printf("Startup shortcut removed: %s\n", path)
-	return nil
-}
-
-func createStartupShortcut(path, exe string) error {
-	// COM initialization and the shortcut objects belong to this OS thread.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
-		var status *ole.OleError
-		if !errors.As(err, &status) || status.Code() != 1 { // S_FALSE also requires CoUninitialize.
-			return shortcutError("CoInitializeEx", err)
-		}
-	}
-	defer ole.CoUninitialize()
-	object, err := oleutil.CreateObject("WScript.Shell")
-	if err != nil {
-		return shortcutError("create WScript.Shell", err)
-	}
-	defer object.Release()
-	shell, err := object.QueryInterface(ole.IID_IDispatch)
-	if err != nil {
-		return shortcutError("query WScript.Shell IDispatch", err)
-	}
-	defer shell.Release()
-	result, err := oleutil.CallMethod(shell, "CreateShortcut", path)
-	if err != nil {
-		return shortcutError("CreateShortcut", err)
-	}
-	defer result.Clear()
-	link := result.ToIDispatch()
-	if link == nil {
-		return errors.New("CreateShortcut returned no shortcut object")
-	}
-	for _, property := range []struct {
-		name  string
-		value any
-	}{
-		{"TargetPath", exe}, {"Arguments", "--startup"}, {"Description", description},
-		{"IconLocation", exe + ",0"}, {"WindowStyle", int32(7)},
-	} {
-		value, err := oleutil.PutProperty(link, property.name, property.value)
-		if err != nil {
-			return shortcutError("set "+property.name, err)
-		}
-		_ = value.Clear()
-	}
-	saved, err := oleutil.CallMethod(link, "Save")
-	if err != nil {
-		return shortcutError("Save", err)
-	}
-	_ = saved.Clear()
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("Save returned success, but the shortcut could not be verified: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Size() == 0 {
-		return errors.New("Save returned success, but the shortcut is not a nonempty file")
-	}
-	return nil
-}
-
-func shortcutError(operation string, err error) error {
-	var status *ole.OleError
-	if errors.As(err, &status) {
-		return fmt.Errorf("%s (HRESULT 0x%08X): %w", operation, uint32(status.Code()), err)
-	}
-	return fmt.Errorf("%s: %w", operation, err)
 }
 
 func printManualSetup() {

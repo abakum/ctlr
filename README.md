@@ -97,11 +97,22 @@ Left/right `Ctrl` selects the first/second input method in the Windows profile.
 The switcher uses direct keyboard shortcuts and sends one `Win+Space` as a
 fallback only when it verifies exactly two methods and the other is active.
 The taskbar fallback is experimental. Restart after changing input order or
-shortcuts. The executable keeps c1c2's `highest available` execution level.
+shortcuts. The `highestAvailable` manifest lets Windows request elevation on
+manual launches by administrators, so `stop` and `console` can stop an existing
+elevated instance. It does not elevate standard users.
 
-`install` adds missing direct shortcuts without replacing existing assignments
-and creates `ctlr.lnk` in the current user's Startup folder. `uninstall` removes
-the Startup shortcut and opens Advanced Key Settings without clearing bindings.
+`ctlr install` adds missing direct shortcuts without replacing existing
+assignments. It also creates or updates the `ctlr-<SID>` task in Task Scheduler.
+The task starts `ctlr` at sign-in in the current user's interactive session with
+the highest privileges available to that account, without a UAC prompt at
+sign-in. Run `ctlr.exe install` under the same account that will use `ctlr`,
+not as a different administrator. If launching from a terminal that refuses
+to start an executable requiring elevation, open an elevated terminal under
+the same account and retry.
+
+If an older version created `ctlr.lnk`, remove it manually from `shell:startup`.
+`ctlr uninstall` stops `ctlr`, removes the scheduled task, and opens Advanced
+Key Settings without clearing bindings. Neither command changes Startup shortcuts.
 
 ## Release
 
