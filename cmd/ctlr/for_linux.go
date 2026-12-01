@@ -507,7 +507,7 @@ func installAutostart() error {
 Type=Application
 Name=ctlr
 Comment=%s
-Exec=%s start
+Exec=%s --startup
 Terminal=false
 Hidden=false
 `, Description, execValue)

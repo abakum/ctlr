@@ -77,7 +77,14 @@ and whether keyboard or pointer capture is unavailable. Prefer device-specific
 permissions over granting access to the entire `input` group. XRecord also
 accepts events in an X11 session, including
 compatible remote sessions; it is not a native Wayland input backend.
-Autostart uses `~/.config/autostart/ctlr.desktop`.
+
+Autostart uses `~/.config/autostart/ctlr.desktop` at graphical sign-in, not at
+system boot before sign-in. It runs the switcher directly so the desktop session
+can track it. To update an existing installation, replace the executable and
+rerun `ctlr install` as your desktop user. Sign out and back in to verify
+autostart without launching `ctlr` manually; `install` also starts a background
+instance in the current session. Disable any duplicate KDE autostart entry or
+custom service so only the intended desktop entry starts `ctlr`.
 
 ### macOS
 
