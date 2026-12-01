@@ -13,7 +13,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func logonTaskXML(sid, exe string) string {
+const (
+	taskHighestAvailable = "HighestAvailable"
+	taskLeastPrivilege   = "LeastPrivilege"
+)
+
+func logonTaskXML(sid, exe, runLevel string) string {
 	escape := func(s string) string {
 		var b strings.Builder
 		_ = xml.EscapeText(&b, []byte(s)) // strings.Builder never returns a write error.
@@ -27,7 +32,7 @@ func logonTaskXML(sid, exe string) string {
     <Principal id="User">
       <UserId>%[1]s</UserId>
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>HighestAvailable</RunLevel>
+      <RunLevel>%[4]s</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -43,7 +48,7 @@ func logonTaskXML(sid, exe string) string {
       <WorkingDirectory>%[3]s</WorkingDirectory>
     </Exec>
   </Actions>
-</Task>`, escape(sid), escape(exe), escape(filepath.Dir(exe)))
+</Task>`, escape(sid), escape(exe), escape(filepath.Dir(exe)), escape(runLevel))
 }
 
 func configureAutostart(exe string, install bool) error {
@@ -104,12 +109,17 @@ func configureAutostart(exe string, install bool) error {
 			taskCreateOrUpdate   int32 = 6
 			taskLogonInteractive int32 = 3
 		)
-		registered, err := call(folder, "RegisterTask", name, logonTaskXML(sid, exe), taskCreateOrUpdate, sid, nil, taskLogonInteractive, nil)
+		runLevel, err := registerLogonTask(token.IsElevated(), func(runLevel string) error {
+			registered, err := call(folder, "RegisterTask", name, logonTaskXML(sid, exe, runLevel), taskCreateOrUpdate, sid, nil, taskLogonInteractive, nil)
+			if err == nil {
+				_ = registered.Clear()
+			}
+			return err
+		})
 		if err != nil {
-			return taskOperationError("RegisterTask", err, token.IsElevated())
+			return err
 		}
-		defer registered.Clear()
-		fmt.Printf("Configured Task Scheduler sign-in task: %s\n", name)
+		fmt.Printf("Configured Task Scheduler sign-in task: %s (%s)\n", name, runLevel)
 		return nil
 	}
 	deleted, err := call(folder, "DeleteTask", name, int32(0))
@@ -121,10 +131,33 @@ func configureAutostart(exe string, install bool) error {
 	return nil
 }
 
-func taskOperationError(method string, err error, elevated bool) error {
+func registerLogonTask(elevated bool, register func(string) error) (string, error) {
+	registerAtLevel := func(level string) error {
+		if err := register(level); err != nil {
+			return fmt.Errorf("%s: %w", level, taskOperationError("RegisterTask", err, elevated))
+		}
+		return nil
+	}
+	var highestErr error
+	if elevated {
+		highestErr = registerAtLevel(taskHighestAvailable)
+		if highestErr == nil {
+			return taskHighestAvailable, nil
+		}
+		if !taskPermissionError(taskHRESULT(highestErr)) {
+			return "", highestErr
+		}
+	}
+	if err := registerAtLevel(taskLeastPrivilege); err != nil {
+		return "", errors.Join(highestErr, err)
+	}
+	return taskLeastPrivilege, nil
+}
+
+func taskHRESULT(err error) uint32 {
 	var status *ole.OleError
 	if !errors.As(err, &status) {
-		return fmt.Errorf("Task Scheduler %s: %w", method, err)
+		return 0
 	}
 	code := uint32(status.Code())
 	if code == 0x80020009 { // DISP_E_EXCEPTION can wrap the actual HRESULT.
@@ -132,10 +165,22 @@ func taskOperationError(method string, err error, elevated bool) error {
 			code = info.SCODE()
 		}
 	}
+	return code
+}
+
+func taskPermissionError(code uint32) bool {
+	return code == 0x80070005 || code == 0x800702e4 // Access denied or elevation required.
+}
+
+func taskOperationError(method string, err error, elevated bool) error {
+	code := taskHRESULT(err)
+	if code == 0 {
+		return fmt.Errorf("Task Scheduler %s: %w", method, err)
+	}
 	if method == "DeleteTask" && code == 0x80070002 { // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
 		return nil
 	}
-	if !elevated && (code == 0x80070005 || code == 0x800702e4) { // Access denied or elevation required.
+	if !elevated && taskPermissionError(code) {
 		return fmt.Errorf("Task Scheduler %s (HRESULT 0x%08X): if this account is an administrator, rerun ctlr as administrator under the same account: %w", method, code, err)
 	}
 	return fmt.Errorf("Task Scheduler %s (HRESULT 0x%08X): %w", method, code, err)

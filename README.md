@@ -121,12 +121,16 @@ elevated instance. It does not elevate standard users.
 
 `ctlr install` adds missing direct shortcuts without replacing existing
 assignments. It also creates or updates the `ctlr-<SID>` task in Task Scheduler.
-The task starts `ctlr` at sign-in in the current user's interactive session with
-the highest privileges available to that account, without a UAC prompt at
-sign-in. Run `ctlr.exe install` under the same account that will use `ctlr`,
-not as a different administrator. If launching from a terminal that refuses
-to start an executable requiring elevation, open an elevated terminal under
-the same account and retry.
+The task starts `ctlr` at sign-in in the current user's interactive session.
+The switcher runs in the task's own process, so ending the task stops it.
+Manual `ctlr start` still launches a background process.
+An elevated `install` tries `HighestAvailable` and retries with `LeastPrivilege`
+if Task Scheduler rejects registration because of permissions. An unelevated
+`install` requests `LeastPrivilege` directly. Windows may block simulated
+keystrokes sent from a non-elevated switcher to elevated applications.
+Run `ctlr.exe install` under the same account that will use `ctlr`, not as a
+different administrator. If your administrator account's terminal refuses to
+start the executable, open an elevated terminal under the same account and retry.
 
 If an older version created `ctlr.lnk`, remove it manually from `shell:startup`.
 `ctlr uninstall` stops `ctlr`, removes the scheduled task, and opens Advanced

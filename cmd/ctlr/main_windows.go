@@ -21,6 +21,10 @@ const description = "ctlr Keyboard Layout Switcher"
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "--startup" {
+		// Release the task's console without spawning a separate process.
+		windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
+	}
 	if len(args) == 0 || args[0] != "--background" {
 		defer beginRun(args)()
 	}
@@ -150,6 +154,8 @@ func run(args []string) error {
 	switch command {
 	case "stop":
 		return nil
+	case "--startup":
+		return runSwitcher(false)
 	case "console":
 		return runSwitcher(true)
 	}
