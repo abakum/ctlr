@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"runtime"
 )
 
 func main() {
@@ -22,13 +21,11 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--startup":
-			if runtime.GOOS == "linux" {
-				if err := stopTask(); err != nil {
-					loge("Cannot stop: %v", err)
-				}
-				startConsole(context.Background(), false)
-				return
+			if err := stopTask(); err != nil {
+				loge("Cannot stop: %v", err)
 			}
+			startConsole(context.Background(), false)
+			return
 		case "install":
 			if err := prepareInstall(); err != nil {
 				loge("Cannot prepare installation: %v", err)

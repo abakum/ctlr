@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -145,7 +146,7 @@ func installAutostart() error {
     <key>ProgramArguments</key>
     <array>
         <string>%s</string>
-        <string>start</string>
+        <string>--startup</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -162,22 +163,40 @@ func installAutostart() error {
 	}
 
 	fmt.Printf("Autostart installed: %s\n", plistPath)
-	fmt.Println("To apply, run: launchctl load " + plistPath)
+	fmt.Println("Sign out and back in to verify autostart.")
 	return nil
 }
 
 func removeAutostart() error {
+	return removeLaunchAgent(func(args ...string) ([]byte, error) {
+		return exec.Command("/bin/launchctl", args...).CombinedOutput()
+	})
+}
+
+func removeLaunchAgent(launchctl func(...string) ([]byte, error)) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("could not determine HOME: %v", err)
 	}
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", plistName)
-	err = os.Remove(plistPath)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("could not remove plist: %v", err)
+	target := fmt.Sprintf("gui/%d/%s", os.Getuid(), launchAgentLabel)
+	var bootoutErr error
+	if output, err := launchctl("bootout", target); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(syscall.ESRCH) {
+			bootoutErr = fmt.Errorf("launchctl bootout %s: %w", target, err)
+			if detail := strings.TrimSpace(string(output)); detail != "" {
+				bootoutErr = fmt.Errorf("%w: %s", bootoutErr, detail)
+			}
+		}
 	}
-	fmt.Printf("Autostart removed: %s\n", plistPath)
-	return nil
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", plistName)
+	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
+		return errors.Join(bootoutErr, fmt.Errorf("could not remove plist: %w", err))
+	}
+	if bootoutErr == nil {
+		fmt.Printf("Autostart removed: %s\n", plistPath)
+	}
+	return bootoutErr
 }
 
 func startConsole(ctx context.Context, interactive bool) {

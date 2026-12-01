@@ -104,10 +104,16 @@ It takes the order from the system's enabled input source preferences, not
 from recently used sources. If that order cannot be matched to the enabled
 keyboard sources, it skips the switch; use `ctlr console` for diagnostics.
 
-Autostart uses `~/Library/LaunchAgents/github.abakum.ctlr.plist`. If a launch
-agent is still loaded when removing it, unload it with
-`launchctl bootout "gui/$(id -u)/github.abakum.ctlr"`. When migrating from
-EnRu, use its old label, `github.abakum.EnRu`, instead.
+At graphical sign-in, the LaunchAgent at
+`~/Library/LaunchAgents/github.abakum.ctlr.plist` runs the switcher directly.
+To update an existing installation, replace the executable and rerun
+`ctlr install`. Sign out and back in without starting `ctlr` manually, then test
+both bindings. A working `ctlr console` does not verify that the LaunchAgent
+instance has permission to capture input. Use
+`launchctl print "gui/$(id -u)/github.abakum.ctlr"` and `~/Library/Logs/ctlr.log`
+to diagnose startup. `ctlr uninstall` unloads its agent and removes the plist.
+When migrating from EnRu, unload its old agent separately with
+`launchctl bootout "gui/$(id -u)/github.abakum.EnRu"`.
 
 ### Windows
 
