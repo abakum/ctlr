@@ -5,11 +5,8 @@ const api = `<node>
   <interface name="io.github.abakum.ctlr.InputSources">
     <method name="List"><arg type="s" direction="out"/></method>
     <method name="Get"><arg type="s" direction="out"/></method>
-    <method name="Set">
-      <arg type="s" direction="in"/>
-      <arg type="b" direction="out"/>
-      <arg type="s" direction="out"/>
-    </method>
+    <method name="setLayout"><arg type="u" direction="in"/><arg type="b" direction="out"/></method>
+    <method name="ShortcutAvailable"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
   </interface>
 </node>`;
 
@@ -34,13 +31,17 @@ class Extension {
         return Keyboard.getInputSourceManager().currentSource?.id ?? '';
     }
 
-    Set(id) {
-        const manager = Keyboard.getInputSourceManager();
-        const matches = Object.values(manager.inputSources).filter(source => source.id === id);
-        if (matches.length !== 1)
-            return [false, 'Input source is missing or ambiguous'];
-        matches[0].activate(true);
-        return [true, ''];
+    setLayout(index) {
+        const source = Keyboard.getInputSourceManager().inputSources[index];
+        if (!source)
+            return false;
+        source.activate(true);
+        return true;
+    }
+
+    ShortcutAvailable(binding) {
+        const action = global.display.grab_accelerator(binding, 0);
+        return action !== 0 && global.display.ungrab_accelerator(action);
     }
 }
 

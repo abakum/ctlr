@@ -43,7 +43,7 @@ var (
 
 type hookEvent struct {
 	VK        uint32
-	_         uint32 // scan code
+	ScanCode  uint32
 	Flags     uint32
 	_         uint32 // time
 	ExtraInfo uintptr
@@ -109,11 +109,19 @@ func keyboardHook(code int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 	case vkRightCtrl:
 		bit = 2
 	}
+	repeat := bit != 0 && ctrlHeld&bit != 0 && (wParam == wmKeyDown || wParam == wmSysKeyDown)
+	if diagnostics != nil && !repeat && (bit != 0 || event.VK == vkControl) {
+		traceHook(fmt.Sprintf("Ctrl hook: msg=0x%04X vk=0x%02X scan=0x%02X flags=0x%02X held=0x%X candidate=0x%02X.",
+			wParam, event.VK, event.ScanCode, event.Flags, ctrlHeld, standaloneCtrl))
+	}
 	switch wParam {
 	case wmKeyDown, wmSysKeyDown:
 		if bit == 0 {
+			if standaloneCtrl != 0 {
+				traceHook("Skipped: another key down canceled the Ctrl tap.")
+			}
 			standaloneCtrl = 0
-		} else if ctrlHeld&bit == 0 {
+		} else if !repeat {
 			standaloneCtrl = 0
 			if ctrlHeld == 0 && wParam == wmKeyDown {
 				standaloneCtrl = event.VK
@@ -133,6 +141,11 @@ func keyboardHook(code int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 			traceHook("Skipped: Ctrl release was not recognized as a standalone tap.")
 		}
 		if standalone && wParam == wmKeyUp {
+			if bit == 1 {
+				traceHook("Recognized standalone left Ctrl tap.")
+			} else {
+				traceHook("Recognized standalone right Ctrl tap.")
+			}
 			now := time.Now()
 			if lastCtrl == event.VK && now.Sub(lastSwitch) < debounce {
 				traceHook("Skipped: repeated Ctrl tap within the debounce interval.")

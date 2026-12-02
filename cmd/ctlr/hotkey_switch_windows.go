@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -22,6 +24,7 @@ var (
 	getLayoutList       = user32.NewProc("GetKeyboardLayoutList")
 	getThreadLayout     = user32.NewProc("GetKeyboardLayout")
 	sendInput           = user32.NewProc("SendInput")
+	mapVirtualKey       = user32.NewProc("MapVirtualKeyW")
 )
 
 func ReadHotkey(slot uint32) (Hotkey, bool) {
@@ -72,7 +75,7 @@ type keyboardInput struct {
 	Type uint32
 	Key  struct {
 		VK        uint16
-		_         uint16 // scan code
+		ScanCode  uint16
 		Flags     uint32
 		_         uint32 // time
 		ExtraInfo uintptr
@@ -109,6 +112,22 @@ func threadProcess(hwnd uintptr) (uint32, uint32) {
 	return uint32(tid), pid
 }
 
+func isRDPClient(hwnd uintptr) bool {
+	_, pid := threadProcess(hwnd)
+	if pid == 0 {
+		return false
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(process)
+	var path [windows.MAX_PATH]uint16
+	size := uint32(len(path))
+	return windows.QueryFullProcessImageName(process, 0, &path[0], &size) == nil &&
+		strings.EqualFold(filepath.Base(windows.UTF16ToString(path[:size])), "mstsc.exe")
+}
+
 func rootOwner(hwnd uintptr) uintptr {
 	const gaRootOwner = 3
 	owner, _, _ := getAncestor.Call(hwnd, gaRootOwner)
@@ -139,17 +158,58 @@ func NewSwitcher(pair [2]uintptr, inputTag uintptr, profile func([2]uintptr) err
 			hkl, _, _ := getThreadLayout.Call(uintptr(tid))
 			return hkl
 		},
+		isRDPClient: isRDPClient,
 		send: func(events []keyEvent) (int, error) {
 			var storage [6]keyboardInput
 			input := storage[:len(events)]
+			scanChord := len(events) == 4 &&
+				(events[0].vk == vkLeftCtrl || events[0].vk == vkRightCtrl) &&
+				(events[1].vk == '1' || events[1].vk == '2')
 			for i, e := range events {
 				input[i].Type = 1 // INPUT_KEYBOARD
 				input[i].Key.VK = e.vk
 				input[i].Key.Flags = e.flags
 				input[i].Key.ExtraInfo = inputTag
+				if scanChord {
+					const mapVKToScanEx = 4
+					const keyScanCode = 0x0008
+					scan, _, _ := mapVirtualKey.Call(uintptr(e.vk), mapVKToScanEx)
+					if scan == 0 {
+						return 0, fmt.Errorf("no scan code for virtual key 0x%02X", e.vk)
+					}
+					input[i].Key.VK = 0
+					input[i].Key.ScanCode = uint16(scan & 0xFF)
+					input[i].Key.Flags |= keyScanCode
+				}
 			}
-			sent, _, err := sendInput.Call(uintptr(len(input)), uintptr(unsafe.Pointer(&input[0])), unsafe.Sizeof(input[0]))
-			return int(sent), err
+			send := func(batch []keyboardInput) (int, error) {
+				sent, _, err := sendInput.Call(uintptr(len(batch)), uintptr(unsafe.Pointer(&batch[0])), unsafe.Sizeof(batch[0]))
+				if int(sent) == len(batch) {
+					return int(sent), nil
+				}
+				return int(sent), err
+			}
+			if !scanChord {
+				return send(input)
+			}
+			window := foregroundWindow()
+			if n, err := send(input[:1]); n != 1 {
+				return n, err
+			}
+			time.Sleep(30 * time.Millisecond)
+			if foregroundWindow() != window {
+				n, releaseErr := send(input[3:])
+				return 1 + n, errors.Join(errors.New("foreground changed before sending digit"), releaseErr)
+			}
+			n, err := send(input[1:3])
+			time.Sleep(30 * time.Millisecond)
+			if n == 1 {
+				// Release the digit as well if only its key-down was inserted.
+				released, releaseErr := send(input[2:])
+				return 2 + released, errors.Join(err, releaseErr)
+			}
+			released, releaseErr := send(input[3:])
+			return 1 + n + released, errors.Join(err, releaseErr)
 		},
 		now:   time.Now,
 		sleep: time.Sleep,

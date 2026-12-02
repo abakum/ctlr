@@ -120,6 +120,39 @@ func TestSwitcherSelectsAndRevalidatesExactSlot(t *testing.T) {
 	}
 }
 
+func TestMatchingLocalShortcutsSkipRDPDetection(t *testing.T) {
+	f := switchFixture()
+	f.table = map[uint32]Hotkey{
+		FirstDirect:     {FirstDirect, CtrlDigits, '1', testPair[0]},
+		FirstDirect + 1: {FirstDirect + 1, CtrlDigits, '2', testPair[1]},
+	}
+	s := f.switcher()
+	s.ops.isRDPClient = func(uintptr) bool {
+		t.Fatal("RDP detection must not run for a matching local shortcut")
+		return false
+	}
+	s.Switch(0, f.capture())
+	s.Switch(1, f.capture())
+	if len(f.sent) != 2 {
+		t.Fatalf("sent %v, want two shortcuts", f.sent)
+	}
+}
+
+func TestRDPSwitchUsesFixedShortcuts(t *testing.T) {
+	f := switchFixture()
+	s := f.switcher()
+	s.ops.isRDPClient = func(window uintptr) bool { return window == f.active }
+	s.Switch(0, f.capture())
+	s.Switch(1, f.capture())
+	want := [][]keyEvent{
+		{{vkLeftCtrl, 0}, {'1', 0}, {'1', keyUp}, {vkLeftCtrl, keyUp}},
+		{{vkRightCtrl, keyExtended}, {'2', 0}, {'2', keyUp}, {vkRightCtrl, keyExtended | keyUp}},
+	}
+	if !reflect.DeepEqual(f.sent, want) {
+		t.Fatalf("RDP shortcuts: got %v, want %v", f.sent, want)
+	}
+}
+
 func TestSwitcherRejectsConflictingAssignment(t *testing.T) {
 	for _, mask := range []uint32{CtrlDigits, 0x4002, 0xFFFF} {
 		f := switchFixture()

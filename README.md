@@ -45,20 +45,15 @@ starting `ctlr`. Do not run both switchers at the same time.
 
 ### Linux
 
-Set the order in your desktop's keyboard settings. On GNOME, `ctlr` uses an
-extension to keep the keyboard layout and panel indicator in sync. It reuses
-the [Input source D-Bus interface](https://extensions.gnome.org/extension/6547/input-source-d-bus-interface/)
-if it is already running. Otherwise, `ctlr install` offers to install its
-bundled extension for GNOME Shell 43, 45, or 48 from a local ZIP; no download is
-needed.
+Set the order in your desktop's keyboard settings. On GNOME, `ctlr` uses its
+bundled extension to select a source by index and keep the panel indicator in
+sync. `ctlr install` offers to install it for GNOME Shell 43, 45, or 48 from a
+local ZIP; no download is needed.
 Run it in a terminal in the active GNOME session as your desktop user. If
 GNOME has not discovered the new extension yet, log out and back in, then
-rerun `ctlr install`. On other Shell versions, install a compatible version
-of the third-party extension separately. `ctlr uninstall` removes only the
-bundled `ctlr@abakum.github.com` extension, leaving third-party extensions in
-place. After upgrading between supported Shell versions, run `ctlr uninstall`
-and then `ctlr install` to install the matching bundle. While neither extension
-responds, GNOME on X11 can temporarily
+rerun `ctlr install`. To replace an older bundle, run `ctlr uninstall` and then
+`ctlr install`. Other extensions are not modified. When the bundled API is not
+available, GNOME on X11 can temporarily
 apply configured XKB sources with `setxkbmap`; the indicator may not update.
 Each tap checks for the extension again. There is no fallback on Wayland,
 for IBus input sources, or when a working extension rejects the selection.
@@ -85,6 +80,12 @@ rerun `ctlr install` as your desktop user. Sign out and back in to verify
 autostart without launching `ctlr` manually; `install` also starts a background
 instance in the current session. Disable any duplicate KDE autostart entry or
 custom service so only the intended desktop entry starts `ctlr`.
+
+**TODO: Linux as an RDP client.** Detect when the focused window belongs to an
+RDP client such as Remmina or FreeRDP. In that case, forward standalone left
+and right Ctrl taps as `Ctrl+1` and `Ctrl+2` to select the remote layout instead
+of switching the local layout. Keep local switching unchanged outside RDP
+client windows.
 
 ### macOS
 

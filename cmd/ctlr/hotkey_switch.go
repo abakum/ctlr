@@ -78,6 +78,7 @@ type switchOps struct {
 	held          func(uint16) bool
 	layouts       func() ([]uintptr, error)
 	threadLayout  func(uint32) uintptr
+	isRDPClient   func(uintptr) bool
 	send          func([]keyEvent) (int, error)
 	now           func() time.Time
 	sleep         func(time.Duration)
@@ -245,8 +246,24 @@ func (s *Switcher) switchLayout(index int, snapshot Foreground, common bool) {
 	}
 
 	b := s.bindings[index]
+	rdpKey := uint16('1' + index)
+	var direct bool
 	if b.hotkey.Slot != 0 {
-		if live, ok := o.readHotkey(b.hotkey.Slot); ok && live == b.hotkey {
+		live, ok := o.readHotkey(b.hotkey.Slot)
+		direct = ok && live == b.hotkey
+	}
+	if common && active == tapped && !(direct && b.hotkey.Modifiers == CtrlDigits && uint16(b.hotkey.VK) == rdpKey) &&
+		o.isRDPClient != nil && o.isRDPClient(active) {
+		modifier, flags := uint16(vkLeftCtrl), uint32(0)
+		if index == 1 {
+			modifier, flags = vkRightCtrl, keyExtended
+		}
+		s.send(active, 0, chord(modifier, rdpKey, flags), 0)
+		return
+	}
+
+	if b.hotkey.Slot != 0 {
+		if direct {
 			if shellPID != 0 {
 				// Do not move focus when a modifier or shortcut key is held.
 				if !s.keysReleased(uint16(b.hotkey.VK)) {
@@ -410,7 +427,7 @@ func (s *Switcher) send(window uintptr, shellPID uint32, events []keyEvent, from
 		s.logf("Skipped: foreground changed before sending.\n")
 		return
 	}
-	if sent, err := s.ops.send(events); sent != len(events) {
+	if sent, err := s.ops.send(events); sent != len(events) || err != nil {
 		s.logf("SendInput incomplete (%d/%d): %v.\n", sent, len(events), err)
 		return
 	}

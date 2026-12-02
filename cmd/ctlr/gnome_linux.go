@@ -18,17 +18,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var errGNOMESessionReload = errors.New(gnomeLogoutHint)
+
 const (
 	gnomeShell            = "org.gnome.Shell"
 	gnomeExtensionID      = "ctlr@abakum.github.com"
 	gnomeExtensionService = "org.gnome.Shell.Extensions"
 	gnomeExtensionPath    = "/org/gnome/Shell"
-	gnomeSourcePath       = "/raiden_fumo/InputSources"
-	gnomeSourceInterface  = "raiden_fumo.InputSources"
 	ctlrSourcePath        = "/io/github/abakum/ctlr/InputSources"
 	ctlrSourceInterface   = "io.github.abakum.ctlr.InputSources"
 	gnomeRequestTimeout   = 750 * time.Millisecond
-	gnomeLogoutHint       = "Save your work and run `gnome-session-quit --logout` as your desktop user. Confirm the logout, log back in, and rerun ctlr install. Opening a new terminal is not enough."
+	gnomeLogoutHint       = "GNOME Shell must load the extension in a new graphical session. If you can log in again locally, save your work, run `gnome-session-quit --logout`, and log back in. If you are connected over RDP, logging out will disconnect you and GNOME desktop sharing cannot log you back in. With GDM automatic login and verified backup access, schedule a reboot instead. Restarting GDM also disconnects RDP and may start an Xorg session instead of Wayland. After logging in again, rerun ctlr install."
 )
 
 //go:embed gnome-extension/metadata.json gnome-extension/extension*.js
@@ -71,70 +71,21 @@ func configuredGNOMESources(ctx context.Context) ([]gnomeInputSource, error) {
 	return sources, nil
 }
 
-func (api gnomeSourceAPI) list(ctx context.Context) ([]string, error) {
-	var list string
-	if err := api.obj.CallWithContext(ctx, api.iface+".List", dbus.FlagNoAutoStart).Store(&list); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(list) == "" {
-		return nil, nil
-	}
-	sources := strings.Split(list, ",")
-	for i := range sources {
-		sources[i] = strings.TrimSpace(sources[i])
-		if sources[i] == "" {
-			return nil, errors.New("malformed list from the GNOME input source extension")
-		}
-	}
-	return sources, nil
-}
-
-func findGNOMEAPI(ctx context.Context, thirdParty, bundled gnomeSourceAPI) (gnomeSourceAPI, []string, error) {
-	probe, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-	ids, err := thirdParty.list(probe)
-	cancel()
-	if err == nil {
-		return thirdParty, ids, nil
-	}
-	ids, err = bundled.list(ctx)
-	return bundled, ids, err
-}
-
-func selectGNOMESource(ctx context.Context, api gnomeSourceAPI, sources, available []string, group uint) error {
-	if group >= uint(len(sources)) {
-		return fmt.Errorf("no GNOME input source configured at position %d", group+1)
-	}
-	id := sources[group]
-	for _, ids := range [][]string{sources, available} {
-		count := 0
-		for _, source := range ids {
-			if source == id {
-				count++
-			}
-		}
-		if count != 1 {
-			return fmt.Errorf("GNOME input source %q is missing or ambiguous", id)
-		}
-	}
+func (api gnomeSourceAPI) probe(ctx context.Context) error {
 	var selected bool
-	var detail string
-	if err := api.obj.CallWithContext(ctx, api.iface+".Set", dbus.FlagNoAutoStart, id).Store(&selected, &detail); err != nil {
-		return fmt.Errorf("select GNOME input source %q: %w", id, err)
+	if err := api.obj.CallWithContext(ctx, api.iface+".setLayout", dbus.FlagNoAutoStart, ^uint32(0)).Store(&selected); err != nil {
+		return err
 	}
-	if !selected {
-		return fmt.Errorf("GNOME rejected input source %q: %s", id, detail)
-	}
-	var active string
-	if err := api.obj.CallWithContext(ctx, api.iface+".Get", dbus.FlagNoAutoStart).Store(&active); err != nil {
-		return fmt.Errorf("verify GNOME input source %q: %w", id, err)
-	}
-	if active != id {
-		return fmt.Errorf("GNOME reports %q active instead of %q", active, id)
+	if selected {
+		return errors.New("GNOME extension accepted an invalid layout index")
 	}
 	return nil
 }
 
 func switchLayoutGNOME(group uint) error {
+	if group > uint(^uint32(0)) {
+		return fmt.Errorf("GNOME input source index %d is out of range", group)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
 	defer cancel()
 	conn := inputSourceLabelBus(ctx)
@@ -142,33 +93,41 @@ func switchLayoutGNOME(group uint) error {
 		return errors.New("cannot reach the GNOME session bus")
 	}
 	defer conn.Close()
-	sources, err := configuredGNOMESources(ctx)
-	if err != nil {
-		return err
-	}
-	api, available, err := findGNOMEAPI(ctx, gnomeSourceAPI{conn.Object(gnomeShell, gnomeSourcePath), gnomeSourceInterface}, gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface})
-	if err != nil {
-		fallbackCtx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
-		defer cancel()
-		if fallbackErr := switchGNOMEX11Fallback(fallbackCtx, sources, group); fallbackErr != nil {
-			return fmt.Errorf("GNOME input source extension unavailable; run ctlr install: %w (X11 fallback: %v)", err, fallbackErr)
+	bundled := gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}
+	var selected bool
+	err := bundled.obj.CallWithContext(ctx, bundled.iface+".setLayout", dbus.FlagNoAutoStart, uint32(group)).Store(&selected)
+	if err == nil {
+		if !selected {
+			return fmt.Errorf("GNOME rejected input source index %d", group)
 		}
-		if switchMethod != "GNOME X11 fallback" {
-			logo("Using X11 fallback; the GNOME indicator may not update. Run ctlr install to configure the extension.")
-			switchMethod = "GNOME X11 fallback"
+		if switchMethod != "GNOME input source extension" {
+			switchMethod = "GNOME input source extension"
+			logSwitchMethod()
 		}
 		return nil
 	}
-	ids := make([]string, len(sources))
-	for i, source := range sources {
-		ids[i] = source.id
+	var busErr dbus.Error
+	if !errors.As(err, &busErr) {
+		return fmt.Errorf("select GNOME input source index %d: %w", group, err)
 	}
-	if err := selectGNOMESource(ctx, api, ids, available, group); err != nil {
-		return err
+	switch busErr.Name {
+	case "org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.UnknownObject",
+		"org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.NameHasNoOwner", "org.freedesktop.DBus.Error.ServiceUnknown":
+	default:
+		return fmt.Errorf("select GNOME input source index %d: %w", group, err)
 	}
-	if switchMethod != "GNOME input source extension" {
-		switchMethod = "GNOME input source extension"
-		logSwitchMethod()
+	fallbackCtx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
+	defer cancel()
+	sources, fallbackErr := configuredGNOMESources(fallbackCtx)
+	if fallbackErr == nil {
+		fallbackErr = switchGNOMEX11Fallback(fallbackCtx, sources, group)
+	}
+	if fallbackErr != nil {
+		return fmt.Errorf("GNOME input source extension unavailable; run ctlr install: %w (X11 fallback: %v)", err, fallbackErr)
+	}
+	if switchMethod != "GNOME X11 fallback" {
+		logo("Using X11 fallback; the GNOME indicator may not update. Run ctlr install to configure the extension.")
+		switchMethod = "GNOME X11 fallback"
 	}
 	return nil
 }
@@ -197,6 +156,10 @@ func switchGNOMEX11Fallback(ctx context.Context, sources []gnomeInputSource, gro
 }
 
 func prepareInstall() error {
+	kde, _ := inputSourceDesktop()
+	if kde && isWaylandSession() {
+		return installKDEWaylandShortcuts()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
 	gnome, err := detectGNOME(ctx)
 	cancel()
@@ -210,20 +173,46 @@ func prepareInstall() error {
 		return errors.New("cannot connect to the GNOME session bus")
 	}
 	defer conn.Close()
-	return prepareGNOMEExtension(ctx, gnomeSourceAPI{conn.Object(gnomeShell, gnomeSourcePath), gnomeSourceInterface}, gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}, conn.Object(gnomeShell, gnomeExtensionPath), func(action string) bool {
+	bundled := gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}
+	input := bufio.NewReader(os.Stdin)
+	err = prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath), func(action string) bool {
 		if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
 			return false
 		}
 		fmt.Printf("%s the ctlr GNOME extension? [y/N] ", action)
-		response, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		response, err := input.ReadString('\n')
 		response = strings.ToLower(strings.TrimSpace(response))
 		return err == nil && (response == "y" || response == "yes")
 	})
+	if errors.Is(err, errGNOMESessionReload) {
+		if _, ttyErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); ttyErr != nil {
+			return err
+		}
+		fmt.Println(err)
+		fmt.Println("Restarting GDM closes all graphical sessions and disconnects RDP. Verify backup access before proceeding.")
+		fmt.Print("Save your files. Press Y to restart the graphical session or N to leave it running [y/N]: ")
+		answer, readErr := input.ReadString('\n')
+		answer = strings.TrimSpace(answer)
+		if readErr != nil || (!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
+			return err
+		}
+		const restart = `systemctl is-active --quiet gdm.service || exit 1; systemctl stop gdm.service || exit 1; for i in $(seq 1 30); do pgrep -u "$1" -x gnome-shell >/dev/null || break; sleep 1; done; exec systemctl start gdm.service`
+		cmd := exec.CommandContext(ctx, "sudo", "systemd-run", "--collect", "--on-active=3s", "/bin/sh", "-c", restart, "sh", fmt.Sprint(os.Getuid()))
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if runErr := cmd.Run(); runErr != nil {
+			return fmt.Errorf("schedule GDM restart: %w", runErr)
+		}
+		return errors.New("GDM restart scheduled; rerun ctlr install after logging in again")
+	}
+	if err == nil && isWaylandSession() {
+		err = installGNOMEWaylandShortcuts(ctx, bundled)
+	}
+	return err
 }
 
-func prepareGNOMEExtension(ctx context.Context, thirdParty, bundled gnomeSourceAPI, extensions dbus.BusObject, confirm func(string) bool) error {
+func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject, confirm func(string) bool) error {
 	query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
-	_, _, probeErr := findGNOMEAPI(query, thirdParty, bundled)
+	probeErr := bundled.probe(query)
 	cancel()
 	if probeErr == nil {
 		return nil
@@ -261,14 +250,14 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 		shellVersion, _ := version.Value().(string)
 		major, _, _ = strings.Cut(shellVersion, ".")
 		if major != "43" && major != "45" && major != "48" {
-			return fmt.Errorf("the bundled extension supports GNOME Shell 43, 45, and 48, not %q; install and enable a compatible Input source D-Bus interface extension", shellVersion)
+			return fmt.Errorf("the bundled extension supports GNOME Shell 43, 45, and 48, not %q", shellVersion)
 		}
 		dir, err := gnomeExtensionDir()
 		if err != nil {
 			return err
 		}
 		if _, err := os.Lstat(dir); err == nil {
-			return fmt.Errorf("the ctlr GNOME extension already exists at %q, but GNOME Shell has not loaded it. %s", dir, gnomeLogoutHint)
+			return fmt.Errorf("the ctlr GNOME extension already exists at %q, but GNOME Shell has not loaded it. %w", dir, errGNOMESessionReload)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("check local GNOME extension directory: %w", err)
 		}
@@ -277,6 +266,9 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 		state, _ := info["state"].Value().(float64)
 		if state == 4 { // OUT_OF_DATE.
 			return errors.New("the installed ctlr extension is incompatible with this GNOME Shell; run ctlr uninstall, then ctlr install to select the matching bundle")
+		}
+		if state == 1 {
+			return fmt.Errorf("the loaded ctlr extension lacks the current API; run ctlr uninstall, then ctlr install: %w", probeErr)
 		}
 		if state != 2 && state != 6 { // DISABLED or INITIALIZED in GNOME Shell 43.
 			detail, _ := info["error"].Value().(string)
@@ -298,7 +290,7 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 	cancel()
 	if err != nil || !success {
 		if newInstall {
-			return errors.New("the ctlr GNOME extension was installed but could not be enabled. " + gnomeLogoutHint)
+			return fmt.Errorf("the ctlr GNOME extension was installed but could not be enabled. %w", errGNOMESessionReload)
 		}
 		if err != nil {
 			return fmt.Errorf("enable the ctlr GNOME extension: %w", err)
@@ -308,7 +300,7 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 	query, cancel = context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for {
-		if _, err := bundled.list(query); err == nil {
+		if err := bundled.probe(query); err == nil {
 			return nil
 		} else {
 			probeErr = err

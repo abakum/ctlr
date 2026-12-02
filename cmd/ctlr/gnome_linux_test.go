@@ -56,9 +56,7 @@ func TestGNOMEX11FallbackUntilExtensionResponds(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 	var reject atomic.Bool
 	methods := map[string]interface{}{
-		"List": func() (string, *dbus.Error) { return "us, ru+phonetic", nil },
-		"Set":  func(id string) (bool, string, *dbus.Error) { return id == "us" && !reject.Load(), "test", nil },
-		"Get":  func() (string, *dbus.Error) { return "us", nil },
+		"setLayout": func(index uint32) (bool, *dbus.Error) { return index == 0 && !reject.Load(), nil },
 	}
 	if err := conn.ExportMethodTable(methods, ctlrSourcePath, ctlrSourceInterface); err != nil {
 		t.Fatal(err)
@@ -75,54 +73,6 @@ func TestGNOMEX11FallbackUntilExtensionResponds(t *testing.T) {
 	}
 }
 
-func TestSelectGNOMESource(t *testing.T) {
-	for _, tc := range []struct {
-		name, list, active, want, failure string
-		configured                        []string
-		group                             uint
-		reject                            bool
-	}{
-		{name: "configured order", configured: []string{"ru", "us", "de"}, list: "us, de, ru", want: "ru", active: "ru"},
-		{name: "reordered", configured: []string{"us", "ru"}, list: "ru, us", want: "us", active: "us"},
-		{name: "variant", configured: []string{"ru", "us+dvorak"}, list: "us+dvorak, ru", group: 1, want: "us+dvorak", active: "us+dvorak"},
-		{name: "absent position", configured: []string{"ru"}, group: 1, failure: "position 2"},
-		{name: "absent ID", configured: []string{"ru"}, list: "us", failure: "missing or ambiguous"},
-		{name: "duplicate configured ID", configured: []string{"ru", "ru"}, list: "ru", failure: "missing or ambiguous"},
-		{name: "duplicate runtime ID", configured: []string{"ru"}, list: "ru, ru", failure: "missing or ambiguous"},
-		{name: "rejected", configured: []string{"ru"}, list: "ru", want: "ru", reject: true, failure: "rejected"},
-		{name: "not activated", configured: []string{"ru"}, list: "ru, us", want: "ru", active: "us", failure: "instead of"},
-	} {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			conn := testSessionBus(t)
-			var sent atomic.Value
-			methods := map[string]interface{}{
-				"List": func() (string, *dbus.Error) { return tc.list, nil },
-				"Set":  func(id string) (bool, string, *dbus.Error) { sent.Store(id); return !tc.reject, "test", nil },
-				"Get":  func() (string, *dbus.Error) { return tc.active, nil },
-			}
-			if err := conn.ExportMethodTable(methods, gnomeSourcePath, gnomeSourceInterface); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			api := gnomeSourceAPI{conn.Object(conn.Names()[0], gnomeSourcePath), gnomeSourceInterface}
-			available, err := api.list(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = selectGNOMESource(ctx, api, tc.configured, available, tc.group)
-			if (tc.failure == "" && err != nil) || (tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure))) {
-				t.Fatalf("error = %v, want %q", err, tc.failure)
-			}
-			got, _ := sent.Load().(string)
-			if got != tc.want {
-				t.Fatalf("Set(%q), want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPrepareGNOMEExtension(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, action, failure                             string
@@ -130,7 +80,7 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 		thirdReady, bundledReady, disabled, consent, notDiscovered bool
 		installedOnDisk                                            bool
 	}{
-		{name: "third-party working", thirdReady: true},
+		{name: "ignores third-party extension", thirdReady: true, version: "43.9", consent: true, action: "Install and enable"},
 		{name: "both working", thirdReady: true, bundledReady: true},
 		{name: "bundled working", bundledReady: true},
 		{name: "install", version: "43.9", consent: true, action: "Install and enable"},
@@ -143,6 +93,7 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 		{name: "enable", state: 2, consent: true, action: "Enable"},
 		{name: "decline enable", state: 2, action: "Enable", failure: "not confirmed"},
 		{name: "incompatible", state: 4, failure: "run ctlr uninstall, then ctlr install"},
+		{name: "enabled with obsolete API", state: 1, failure: "lacks the current API"},
 		{name: "broken", state: 3, failure: "state 3"},
 		{name: "user extensions off", disabled: true, failure: "UserExtensionsEnabled '<true>'"},
 	} {
@@ -172,7 +123,7 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			export(gnomeSourcePath, gnomeSourceInterface, map[string]interface{}{
+			export("/raiden_fumo/InputSources", "raiden_fumo.InputSources", map[string]interface{}{
 				"List": func() (string, *dbus.Error) {
 					if !tc.thirdReady {
 						return "", dbus.NewError("test.NotReady", nil)
@@ -181,11 +132,11 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 				},
 			})
 			export(ctlrSourcePath, ctlrSourceInterface, map[string]interface{}{
-				"List": func() (string, *dbus.Error) {
+				"setLayout": func(index uint32) (bool, *dbus.Error) {
 					if !ready.Load() {
-						return "", dbus.NewError("test.NotReady", nil)
+						return false, dbus.NewError("test.NotReady", nil)
 					}
-					return "ru, us", nil
+					return index < 2, nil
 				},
 			})
 			export(gnomeExtensionPath, "org.freedesktop.DBus.Properties", map[string]interface{}{
@@ -216,18 +167,8 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			name := conn.Names()[0]
-			thirdParty := gnomeSourceAPI{conn.Object(name, gnomeSourcePath), gnomeSourceInterface}
 			bundled := gnomeSourceAPI{conn.Object(name, ctlrSourcePath), ctlrSourceInterface}
-			if tc.thirdReady || tc.bundledReady {
-				want := ctlrSourceInterface
-				if tc.thirdReady {
-					want = gnomeSourceInterface
-				}
-				if api, _, err := findGNOMEAPI(ctx, thirdParty, bundled); err != nil || api.iface != want {
-					t.Fatalf("selected API = %q, err = %v; want %q", api.iface, err, want)
-				}
-			}
-			err := prepareGNOMEExtension(ctx, thirdParty, bundled, conn.Object(name, gnomeExtensionPath), func(action string) bool { prompt = action; return tc.consent })
+			err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath), func(action string) bool { prompt = action; return tc.consent })
 			if (tc.failure == "" && err != nil) || (tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure))) {
 				t.Fatalf("error = %v, want %q", err, tc.failure)
 			}
