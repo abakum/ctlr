@@ -414,6 +414,13 @@ func (s *Switcher) send(window uintptr, shellPID uint32, events []keyEvent, from
 		s.logf("SendInput incomplete (%d/%d): %v.\n", sent, len(events), err)
 		return
 	}
+	for _, event := range events {
+		state := "press"
+		if event.flags&keyUp != 0 {
+			state = "release"
+		}
+		s.logf("SendInput: %s vk=0x%02X flags=0x%02X.\n", state, event.vk, event.flags)
+	}
 	if events[0].vk == vkLeftWin && shellPID != 0 {
 		s.logf("Sent Win+Space via taskbar tooltip 0x%X (PID=%d); layout change not verified.\n", window, shellPID)
 	} else if events[0].vk == vkLeftWin {
