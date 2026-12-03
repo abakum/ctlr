@@ -137,8 +137,17 @@ func installKDEWaylandShortcuts() error {
 			fmt.Printf("KDE: Ctrl+%d is already assigned; leaving it unchanged.\n", i+1)
 			continue
 		}
+		if err := accel.CallWithContext(ctx, iface+"doRegister", 0, id).Err; err != nil {
+			return fmt.Errorf("register KDE action for %s: %w", layouts[i].Long, err)
+		}
 		if err := accel.CallWithContext(ctx, iface+"setForeignShortcut", 0, id, []int32{key}).Err; err != nil {
 			return fmt.Errorf("set KDE Ctrl+%d: %w", i+1, err)
+		}
+		if err := accel.CallWithContext(ctx, iface+"shortcut", 0, id).Store(&keys); err != nil {
+			return fmt.Errorf("verify KDE Ctrl+%d: %w", i+1, err)
+		}
+		if len(keys) != 1 || keys[0] != key {
+			return fmt.Errorf("KDE did not save Ctrl+%d for %s", i+1, layouts[i].Long)
 		}
 		changed = true
 		fmt.Printf("KDE: assigned Ctrl+%d to %s.\n", i+1, layouts[i].Long)

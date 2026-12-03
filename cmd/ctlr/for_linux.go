@@ -538,6 +538,9 @@ func removeAutostart() error {
 }
 
 func startConsole(ctx context.Context, interactive bool) {
+	if interactive {
+		offerInputGroup()
+	}
 	// Look up the key codes.
 	leftCode, err := getKeyCode("LEFTCTRL")
 	if err != nil {

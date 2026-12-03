@@ -1,11 +1,59 @@
 package main
 
 import (
+	"bufio"
+	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"strconv"
+	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
+
+func offerInputGroup() {
+	if os.Getuid() == 0 || os.Getuid() != os.Geteuid() {
+		return
+	}
+	if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
+		return
+	}
+	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil {
+		return
+	}
+	group, err := user.LookupGroup("input")
+	if err != nil {
+		return
+	}
+	groups, err := account.GroupIds()
+	if err != nil {
+		return
+	}
+	if account.Gid == group.Gid {
+		return
+	}
+	for _, gid := range groups {
+		if gid == group.Gid {
+			return
+		}
+	}
+	fmt.Println("The input group grants broad access to keyboard and mouse events. Prefer device-specific access when possible.")
+	fmt.Print("Press Y to run `sudo usermod -aG input \"$USER\"` [y/N]: ")
+	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil || !strings.EqualFold(strings.TrimSpace(answer), "y") {
+		return
+	}
+	cmd := exec.Command("sudo", "usermod", "-aG", "input", "--", account.Username)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		loge("Cannot add %s to the input group: %v", account.Username, err)
+		return
+	}
+	fmt.Println("Log out of the desktop and back in, then rerun ctlr console. Opening a new terminal is not enough.")
+}
 
 type evdevAccess struct {
 	nodes, denied, keyboards, pointers int
