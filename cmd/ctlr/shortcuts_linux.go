@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -98,7 +101,7 @@ func installGNOMEWaylandShortcuts(ctx context.Context, api gnomeSourceAPI) error
 	return err
 }
 
-func installKDEWaylandShortcuts() error {
+func installKDEShortcuts() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*gnomeRequestTimeout)
 	defer cancel()
 	conn := inputSourceLabelBus(ctx)
@@ -124,36 +127,103 @@ func installKDEWaylandShortcuts() error {
 		if err := accel.CallWithContext(ctx, iface+"shortcut", 0, id).Store(&keys); err != nil {
 			return fmt.Errorf("read KDE shortcut for %s: %w", layouts[i].Long, err)
 		}
-		if len(keys) != 0 {
-			fmt.Printf("KDE: %s already has a shortcut; leaving it unchanged.\n", layouts[i].Long)
-			continue
-		}
 		key := int32(0x04000000 | ('1' + i)) // Qt::CTRL | Qt::Key_1/2.
-		var free bool
-		if err := accel.CallWithContext(ctx, iface+"isGlobalShortcutAvailable", 0, key, "").Store(&free); err != nil {
-			return fmt.Errorf("check KDE Ctrl+%d: %w", i+1, err)
+		if err := installKDECommandShortcut(ctx, accel, i, key, id, keys, &changed); err != nil {
+			return fmt.Errorf("install KDE Ctrl+%d: %w", i+1, err)
 		}
-		if !free {
-			fmt.Printf("KDE: Ctrl+%d is already assigned; leaving it unchanged.\n", i+1)
-			continue
-		}
-		if err := accel.CallWithContext(ctx, iface+"doRegister", 0, id).Err; err != nil {
-			return fmt.Errorf("register KDE action for %s: %w", layouts[i].Long, err)
-		}
-		if err := accel.CallWithContext(ctx, iface+"setForeignShortcut", 0, id, []int32{key}).Err; err != nil {
-			return fmt.Errorf("set KDE Ctrl+%d: %w", i+1, err)
-		}
-		if err := accel.CallWithContext(ctx, iface+"shortcut", 0, id).Store(&keys); err != nil {
-			return fmt.Errorf("verify KDE Ctrl+%d: %w", i+1, err)
-		}
-		if len(keys) != 1 || keys[0] != key {
-			return fmt.Errorf("KDE did not save Ctrl+%d for %s", i+1, layouts[i].Long)
-		}
-		changed = true
-		fmt.Printf("KDE: assigned Ctrl+%d to %s.\n", i+1, layouts[i].Long)
 	}
 	if changed {
-		return conn.Emit("/Layouts", "org.kde.keyboard.reloadConfig")
+		fmt.Println("KDE: start a new graphical session to apply the shortcut changes.")
+		scheduled, err := offerDisplayManagerRestart(context.Background(), bufio.NewReader(os.Stdin))
+		if err != nil {
+			fmt.Printf("KDE: %v\n", err)
+		} else if scheduled {
+			fmt.Println("KDE: display manager restart scheduled.")
+		}
 	}
+	return nil
+}
+
+func installKDECommandShortcut(ctx context.Context, accel dbus.BusObject, index int, key int32, nativeID []string, nativeKeys []int32, changed *bool) error {
+	const iface = "org.kde.KGlobalAccel."
+	name := fmt.Sprintf("ctlr: layout %d", index+1)
+	filename := fmt.Sprintf("ctlr-layout-%d.desktop", index+1)
+	id := []string{filename, "_launch", name, name}
+	call := func(method string, args ...any) *dbus.Call {
+		return accel.CallWithContext(ctx, iface+method, 0, args...)
+	}
+	var keys []int32
+	if err := call("shortcut", id).Store(&keys); err != nil {
+		return err
+	}
+	existing := len(keys) != 0
+	var free bool
+	if !existing {
+		if err := call("isGlobalShortcutAvailable", key, "").Store(&free); err != nil {
+			return err
+		}
+		if !free && (len(nativeKeys) != 1 || nativeKeys[0] != key) {
+			fmt.Printf("KDE: Ctrl+%d is already assigned; leaving it unchanged.\n", index+1)
+			return nil
+		}
+	}
+	dataDir := os.Getenv("XDG_DATA_HOME")
+	if !filepath.IsAbs(dataDir) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		dataDir = filepath.Join(home, ".local", "share")
+	}
+	dir := filepath.Join(dataDir, "kglobalaccel")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, filename)
+	busArg := "--session"
+	// KDE's launcher may not inherit DBUS_SESSION_BUS_ADDRESS.
+	address := fmt.Sprintf("unix:path=/run/user/%d/bus", os.Getuid())
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == address {
+		busArg = "--address " + address
+	}
+	entry := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=%s\nExec=gdbus call %s --dest org.kde.keyboard --object-path /Layouts --method org.kde.KeyboardLayouts.setLayout %d\nStartupNotify=false\n", name, busArg, index)
+	previous, readErr := os.ReadFile(path)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return readErr
+	}
+	if string(previous) != entry {
+		if err := os.WriteFile(path, []byte(entry), 0644); err != nil {
+			return err
+		}
+		*changed = true
+	}
+	if existing {
+		return nil
+	}
+	if err := call("doRegister", id).Err; err != nil {
+		return err
+	}
+	if !free {
+		if err := call("setForeignShortcut", nativeID, []int32{}).Err; err != nil {
+			return err
+		}
+	}
+	// SetPresent | NoAutoloading activates the desktop action and replaces its empty binding.
+	err := call("setShortcut", id, []int32{key}, uint32(2|4)).Store(&keys)
+	if err == nil && (len(keys) != 1 || keys[0] != key) {
+		err = fmt.Errorf("KDE did not assign the command shortcut")
+	}
+	if err != nil {
+		if !free {
+			rollback, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
+			defer cancel()
+			if restoreErr := accel.CallWithContext(rollback, iface+"setForeignShortcut", 0, nativeID, nativeKeys).Err; restoreErr != nil {
+				return fmt.Errorf("%w; restoring the native KDE shortcut: %v", err, restoreErr)
+			}
+		}
+		return err
+	}
+	fmt.Printf("KDE: assigned Ctrl+%d to %s (D-Bus command).\n", index+1, name)
+	*changed = true
 	return nil
 }

@@ -157,8 +157,8 @@ func switchGNOMEX11Fallback(ctx context.Context, sources []gnomeInputSource, gro
 
 func prepareInstall() error {
 	kde, _ := inputSourceDesktop()
-	if kde && isWaylandSession() {
-		return installKDEWaylandShortcuts()
+	if kde {
+		return installKDEShortcuts()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
 	gnome, err := detectGNOME(ctx)
@@ -185,29 +185,42 @@ func prepareInstall() error {
 		return err == nil && (response == "y" || response == "yes")
 	})
 	if errors.Is(err, errGNOMESessionReload) {
-		if _, ttyErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); ttyErr != nil {
-			return err
-		}
 		fmt.Println(err)
-		fmt.Println("Restarting GDM closes all graphical sessions and disconnects RDP. Verify backup access before proceeding.")
-		fmt.Print("Save your files. Press Y to restart the graphical session or N to leave it running [y/N]: ")
-		answer, readErr := input.ReadString('\n')
-		answer = strings.TrimSpace(answer)
-		if readErr != nil || (!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
-			return err
+		scheduled, restartErr := offerDisplayManagerRestart(ctx, input)
+		if restartErr != nil {
+			return restartErr
 		}
-		const restart = `systemctl is-active --quiet gdm.service || exit 1; systemctl stop gdm.service || exit 1; for i in $(seq 1 30); do pgrep -u "$1" -x gnome-shell >/dev/null || break; sleep 1; done; exec systemctl start gdm.service`
-		cmd := exec.CommandContext(ctx, "sudo", "systemd-run", "--collect", "--on-active=3s", "/bin/sh", "-c", restart, "sh", fmt.Sprint(os.Getuid()))
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if runErr := cmd.Run(); runErr != nil {
-			return fmt.Errorf("schedule GDM restart: %w", runErr)
+		if scheduled {
+			return errors.New("display manager restart scheduled; rerun ctlr install after logging in again")
 		}
-		return errors.New("GDM restart scheduled; rerun ctlr install after logging in again")
+		return err
 	}
 	if err == nil && isWaylandSession() {
 		err = installGNOMEWaylandShortcuts(ctx, bundled)
 	}
 	return err
+}
+
+func offerDisplayManagerRestart(ctx context.Context, input *bufio.Reader) (bool, error) {
+	if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
+		return false, nil
+	}
+	fmt.Println("Restarting the display manager closes its graphical sessions and disconnects RDP. Save your work. If remote, verify automatic login and backup access first.")
+	fmt.Print("Restart the display manager now? [y/N] ")
+	answer, err := input.ReadString('\n')
+	answer = strings.TrimSpace(answer)
+	if err != nil || (!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
+		return false, nil
+	}
+	if err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "display-manager.service").Run(); err != nil {
+		return false, fmt.Errorf("no active display-manager.service; start a new graphical session manually: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "sudo", "systemd-run", "--collect", "--on-active=5s", "systemctl", "restart", "display-manager.service")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Errorf("schedule display manager restart: %w", err)
+	}
+	return true, nil
 }
 
 func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject, confirm func(string) bool) error {
