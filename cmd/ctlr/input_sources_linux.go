@@ -105,6 +105,10 @@ type xkbSource struct {
 }
 
 func parseXKBQuery(output string) ([]xkbSource, error) {
+	query := strings.ToLower(output)
+	if strings.Contains(query, "use defaults:") || strings.Contains(query, "couldn't interpret _xkb_rules_names") {
+		return nil, fmt.Errorf("the X server did not report its configured XKB layouts")
+	}
 	var layouts, variants string
 	var haveLayout, haveVariant bool
 	for _, line := range strings.Split(output, "\n") {
@@ -153,10 +157,6 @@ func xkbInputSources(ctx context.Context) ([]xkbSource, error) {
 	}
 	if xkbSnapshot != nil {
 		return xkbSnapshot, nil
-	}
-	query := strings.ToLower(output)
-	if strings.Contains(query, "use defaults:") || strings.Contains(query, "couldn't interpret _xkb_rules_names") {
-		return nil, fmt.Errorf("the X server did not report its configured XKB layouts")
 	}
 	return parseXKBQuery(output)
 }

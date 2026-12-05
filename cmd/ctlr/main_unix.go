@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 )
 
 func main() {
@@ -69,7 +70,7 @@ func main() {
 	}
 
 	fmt.Println("Started in the background.")
-	printInputSourceLabels(inputSourceKeyNames())
+	printInputSourceLabels(inputSourceKeyNames(), len(os.Args) > 1 && os.Args[1] == "install")
 }
 
 func install(prepare func() (func(), error), autostart func() error) (prepareErr, autostartErr error) {
@@ -86,8 +87,8 @@ func install(prepare func() (func(), error), autostart func() error) (prepareErr
 	return nil, nil
 }
 
-func printInputSourceLabels(keys [2]string) {
-	labels, swapCommand := inputSourceLabels()
+func printInputSourceLabels(keys [2]string, install bool) {
+	labels, swapCommand := inputSourceLabels(install)
 	if labels[0] == "" {
 		labels[0] = "First input source"
 	}
@@ -102,6 +103,10 @@ func printInputSourceLabels(keys [2]string) {
 		fmt.Printf("%-*s -> %s\n", width, key, labels[i])
 	}
 	if swapCommand != "" {
-		fmt.Printf("To swap the first two input sources, run:\n  %s\n", swapCommand)
+		if strings.HasPrefix(swapCommand, "setxkbmap ") {
+			fmt.Printf("To swap the first two input sources for this X11 session, run:\n  %s\n", swapCommand)
+		} else {
+			fmt.Printf("To swap the first two input sources, run:\n  %s\n", swapCommand)
+		}
 	}
 }

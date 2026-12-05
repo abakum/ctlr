@@ -576,7 +576,7 @@ func startConsole(ctx context.Context, interactive bool) {
 
 	if interactive {
 		fmt.Println("Running in the console (evdev)")
-		printInputSourceLabels(inputSourceKeyNames())
+		printInputSourceLabels(inputSourceKeyNames(), false)
 		fmt.Println("Press Ctrl+C to stop")
 	}
 

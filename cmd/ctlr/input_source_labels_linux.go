@@ -119,7 +119,52 @@ func gnomeSwapCommand(sources []gnomeInputSource) string {
 	return `gsettings set org.gnome.desktop.input-sources sources "[` + strings.Join(tuples, ", ") + `]"`
 }
 
-func inputSourceLabels() ([2]string, string) {
+func xkbSwapCommand(output string, sources []xkbSource) string {
+	if len(sources) < 2 || sources[0] == sources[1] {
+		return ""
+	}
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	fields := make(map[string]string)
+	for _, line := range strings.Split(output, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch key = strings.TrimSpace(key); key {
+		case "rules", "model", "options":
+			if _, exists := fields[key]; exists {
+				return ""
+			}
+			fields[key] = strings.TrimSpace(value)
+		}
+	}
+	args := []string{"setxkbmap"}
+	for _, key := range []string{"rules", "model"} {
+		if value := fields[key]; value != "" {
+			if !xkbName.MatchString(value) {
+				return ""
+			}
+			args = append(args, "-"+key, quote(value))
+		}
+	}
+	layouts, variants := make([]string, len(sources)), make([]string, len(sources))
+	for i, source := range sources {
+		layouts[i], variants[i] = source.layout, source.variant
+	}
+	layouts[0], layouts[1] = layouts[1], layouts[0]
+	variants[0], variants[1] = variants[1], variants[0]
+	args = append(args, "-layout", quote(strings.Join(layouts, ",")),
+		"-variant", quote(strings.TrimRight(strings.Join(variants, ","), ",")), "-option", "''")
+	if options := fields["options"]; options != "" {
+		if strings.HasPrefix(options, "-") {
+			return ""
+		}
+		args = append(args, "-option", quote(options))
+	}
+	return strings.Join(args, " ")
+}
+
+func inputSourceLabels(install bool) ([2]string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	labelsFor := func(count int, label func(int) string) (labels [2]string) {
@@ -152,6 +197,15 @@ func inputSourceLabels() ([2]string, string) {
 		err := obj.CallWithContext(busCtx, "org.kde.KeyboardLayouts.getLayoutsList", dbus.FlagNoAutoStart).Store(&layouts)
 		if err == nil {
 			cancelBus()
+			var hint string
+			if install {
+				if output, err := queryXKB(ctx, false); err == nil {
+					if sources, err := parseXKBQuery(output); err == nil && len(sources) >= 2 && len(layouts) >= 2 &&
+						sources[0].layout == layouts[0].ShortName && sources[1].layout == layouts[1].ShortName {
+						hint = xkbSwapCommand(output, sources)
+					}
+				}
+			}
 			return labelsFor(len(layouts), func(i int) string {
 				layout := layouts[i]
 				for _, name := range [...]string{layout.LongName, layout.DisplayName, layout.ShortName} {
@@ -160,7 +214,7 @@ func inputSourceLabels() ([2]string, string) {
 					}
 				}
 				return ""
-			}), ""
+			}), hint
 		}
 		for _, desktop := range []struct {
 			service string
@@ -190,14 +244,26 @@ func inputSourceLabels() ([2]string, string) {
 			}
 		}
 	}
-	if sources, err := xkbInputSources(ctx); err == nil {
+	output, err := queryXKB(ctx, !install && xkbSnapshot != nil)
+	if err != nil {
+		return [2]string{}, ""
+	}
+	sources := xkbSnapshot
+	if install || sources == nil {
+		sources, err = parseXKBQuery(output)
+	}
+	if err == nil {
+		var hint string
+		if install {
+			hint = xkbSwapCommand(output, sources)
+		}
 		return labelsFor(len(sources), func(i int) string {
 			source := sources[i]
 			if source.variant != "" {
 				return source.layout + "+" + source.variant
 			}
 			return source.layout
-		}), ""
+		}), hint
 	}
 	return [2]string{}, ""
 }

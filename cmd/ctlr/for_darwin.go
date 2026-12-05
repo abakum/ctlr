@@ -212,7 +212,7 @@ func startConsole(ctx context.Context, interactive bool) {
 
 	if interactive {
 		fmt.Println("Running in the console (CGEventTap)")
-		printInputSourceLabels(darwinKeyNames(keys))
+		printInputSourceLabels(darwinKeyNames(keys), false)
 		fmt.Println("Press Ctrl+C to stop")
 		fmt.Println("Permission required: System Settings → Privacy & Security → Accessibility")
 	}

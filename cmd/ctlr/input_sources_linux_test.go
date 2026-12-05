@@ -51,9 +51,26 @@ func TestParseXKBQuery(t *testing.T) {
 			t.Errorf("parseXKBQuery(%q) = %v, %v; want %v", tc.output, got, err, tc.want)
 		}
 	}
-	for _, output := range []string{"variant: foo", "layout: de,,fr", "layout: de\nlayout: fr", "layout: de\nvariant: ,oss", "layout: de\nvariant: -foo", "layout: de+fr"} {
+	for _, output := range []string{"variant: foo", "layout: de,,fr", "layout: de\nlayout: fr", "layout: de\nvariant: ,oss", "layout: de\nvariant: -foo", "layout: de+fr", "Use defaults:\nlayout: us,ru"} {
 		if _, err := parseXKBQuery(output); err == nil {
 			t.Errorf("accepted invalid XKB query %q", output)
+		}
+	}
+}
+
+func TestXKBSwapCommand(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"layout: us,ru", "setxkbmap -layout 'ru,us' -variant '' -option ''"},
+		{"layout: us,ru,de\nvariant: intl,,nodeadkeys", "setxkbmap -layout 'ru,us,de' -variant ',intl,nodeadkeys' -option ''"},
+		{"layout: us,us,de", ""},
+		{"layout: us", ""},
+	} {
+		sources, err := parseXKBQuery(tc.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := xkbSwapCommand(tc.query, sources); got != tc.want {
+			t.Errorf("hint for %q = %q; want %q", tc.query, got, tc.want)
 		}
 	}
 }
@@ -191,8 +208,36 @@ func TestInputSourceLabelsKDE(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME") // KDE must still win.
-	if got, hint := inputSourceLabels(); got != [2]string{"French (Canada)", "alt"} || hint != "" {
+	linuxInputTestCommands(t)
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	linuxInputTestCommand(t, "setxkbmap", `
+[ "$*" = '-verbose 4 -query' ] || exit 1
+printf '%s\n' "$TEST_QUERY"
+printf '%s\n' "$TEST_QUERY_WARNING" >&2
+`)
+	t.Setenv("TEST_QUERY", "rules: evdev\nmodel: pc104\nlayout: ca,ca,us\nvariant: ,multix\noptions: grp:caps_toggle,grp:switch,compose:menu")
+	if got, hint := inputSourceLabels(false); got != [2]string{"French (Canada)", "alt"} || hint != "" {
 		t.Fatalf("unexpected KDE labels %q or hint %q", got, hint)
+	}
+	if _, hint := inputSourceLabels(true); hint != "setxkbmap -rules 'evdev' -model 'pc104' -layout 'ca,ca,us' -variant 'multix' -option '' -option 'grp:caps_toggle,grp:switch,compose:menu'" {
+		t.Fatalf("unexpected KDE install hint %q", hint)
+	}
+	t.Setenv("TEST_QUERY_WARNING", "WARNING: Running setxkbmap against an XWayland server")
+	if _, hint := inputSourceLabels(true); hint != "" {
+		t.Fatalf("unexpected Xwayland hint %q", hint)
+	}
+	t.Setenv("TEST_QUERY_WARNING", "")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	if _, hint := inputSourceLabels(true); hint != "" {
+		t.Fatalf("unexpected Wayland hint %q", hint)
+	}
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("TEST_QUERY", "layout: us,ca")
+	if _, hint := inputSourceLabels(true); hint != "" {
+		t.Fatalf("unexpected hint for mismatched KDE/XKB layouts: %q", hint)
 	}
 }
 
@@ -223,7 +268,7 @@ printf '%s\n' "$TEST_QUERY"
 `)
 	check := func(want [2]string, hints ...string) {
 		t.Helper()
-		got, hint := inputSourceLabels()
+		got, hint := inputSourceLabels(true)
 		if got != want {
 			t.Fatalf("inputSourceLabels() = %q; want %q", got, want)
 		}
@@ -254,7 +299,7 @@ printf '%s\n' "$TEST_QUERY"
 	t.Setenv("XDG_CURRENT_DESKTOP", "")
 	check([2]string{"xkb:ca:fr:fra", "Not configured"})
 	t.Setenv("TEST_IBUS_ACTIVE", "no")
-	check([2]string{"us", "us+dvorak"})
+	check([2]string{"us", "us+dvorak"}, "setxkbmap -layout 'us,us' -variant 'dvorak' -option ''")
 	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	check([2]string{})
 	assertLinuxInputCommandLog(t, logPath, "gnome\ngnome\ngnome\ngnome\ngnome\nibus config\nibus query\nibus config\nibus query\nxkb query\nibus config\nibus query\n")
@@ -270,7 +315,7 @@ func TestInputSourceLabelsBusTimeout(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+dbus.EscapeBusAddressValue(socket))
 	t.Setenv("KDE_FULL_SESSION", "true")
 	started := time.Now()
-	if got, _ := inputSourceLabels(); got != [2]string{} {
+	if got, _ := inputSourceLabels(false); got != [2]string{} {
 		t.Fatalf("labels from unresponsive bus = %q; want unknown", got)
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {

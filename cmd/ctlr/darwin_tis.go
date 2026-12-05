@@ -235,7 +235,7 @@ import (
 	"unsafe"
 )
 
-func inputSourceLabels() ([2]string, string) {
+func inputSourceLabels(_ bool) ([2]string, string) {
 	var labels [2]string
 	for i := range labels {
 		var result C.int
