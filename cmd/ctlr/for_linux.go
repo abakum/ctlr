@@ -534,6 +534,12 @@ func removeAutostart() error {
 	if extensionErr := uninstallGNOMEExtension(); extensionErr != nil {
 		err = errors.Join(err, fmt.Errorf("could not remove the ctlr GNOME extension: %w", extensionErr))
 	}
+	if shortcutErr := uninstallGNOMEShortcuts(context.Background()); shortcutErr != nil {
+		err = errors.Join(err, fmt.Errorf("could not remove the ctlr GNOME shortcuts: %w", shortcutErr))
+	}
+	if shortcutErr := uninstallKDEShortcuts(); shortcutErr != nil {
+		err = errors.Join(err, fmt.Errorf("could not remove the ctlr KDE shortcuts: %w", shortcutErr))
+	}
 	return err
 }
 
@@ -579,10 +585,10 @@ func printUsage() {
 	fmt.Println("start: stop any running instance and start in the background")
 	if _, gnome := inputSourceDesktop(); gnome {
 		fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background, prompts to install or enable the input source GNOME extension if needed.")
-		fmt.Println("uninstall: remove autostart and the ctlr GNOME extension, and stop the running instance")
+		fmt.Println("uninstall: remove autostart, the ctlr GNOME extension, and the ctlr layout shortcuts, and stop the running instance")
 	} else {
 		fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background.")
-		fmt.Println("uninstall: remove autostart and stop the running instance")
+		fmt.Println("uninstall: remove autostart and the ctlr layout shortcuts, and stop the running instance")
 	}
 	fmt.Println("No command or an unknown command: stop any running instance and start in the background")
 	fmt.Println("console: run in the console for debugging")

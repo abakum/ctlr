@@ -49,9 +49,11 @@ Set the order in your desktop's keyboard settings. On GNOME, `ctlr` uses its
 bundled extension to select a source by index and keep the panel indicator in
 sync. `ctlr install` offers to install it for GNOME Shell 43, 45, or 48 from a
 local ZIP; no download is needed.
-Run it in a terminal in the active GNOME session as your desktop user. If
-GNOME has not discovered the new extension yet, log out and back in, then
-rerun `ctlr install`. To replace an older bundle, run `ctlr uninstall` and then
+Run it in a terminal in the active GNOME session as your desktop user. A single
+run is enough: if GNOME Shell has not discovered the new extension yet, ctlr
+records it as enabled, finishes the install, and offers to restart the
+graphical session; after logging in again everything starts automatically. To
+replace an older bundle, run `ctlr uninstall` and then
 `ctlr install`. Other extensions are not modified. When the bundled API is not
 available, GNOME on X11 can temporarily
 apply configured XKB sources with `setxkbmap`; the indicator may not update.

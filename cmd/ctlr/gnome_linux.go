@@ -28,7 +28,7 @@ const (
 	ctlrSourcePath        = "/io/github/abakum/ctlr/InputSources"
 	ctlrSourceInterface   = "io.github.abakum.ctlr.InputSources"
 	gnomeRequestTimeout   = 750 * time.Millisecond
-	gnomeLogoutHint       = "GNOME Shell must load the extension in a new graphical session. If you can log in again locally, save your work, run `gnome-session-quit --logout`, and log back in. If you are connected over RDP, logging out will disconnect you and GNOME desktop sharing cannot log you back in. With GDM automatic login and verified backup access, schedule a reboot instead. Restarting GDM also disconnects RDP and may start an Xorg session instead of Wayland. After logging in again, rerun ctlr install."
+	gnomeLogoutHint       = "GNOME Shell must load the extension in a new graphical session. If you can log in again locally, save your work, run `gnome-session-quit --logout`, and log back in. If you are connected over RDP, logging out will disconnect you and GNOME desktop sharing cannot log you back in. With GDM automatic login and verified backup access, schedule a reboot instead. Restarting GDM also disconnects RDP and may start an Xorg session instead of Wayland."
 )
 
 //go:embed gnome-extension/metadata.json gnome-extension/extension*.js
@@ -175,7 +175,7 @@ func prepareInstall() error {
 	defer conn.Close()
 	bundled := gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}
 	input := bufio.NewReader(os.Stdin)
-	err = prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath), func(action string) bool {
+	reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath), func(action string) bool {
 		if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
 			return false
 		}
@@ -184,20 +184,22 @@ func prepareInstall() error {
 		response = strings.ToLower(strings.TrimSpace(response))
 		return err == nil && (response == "y" || response == "yes")
 	})
-	if errors.Is(err, errGNOMESessionReload) {
-		fmt.Println(err)
-		scheduled, restartErr := offerDisplayManagerRestart(ctx, input)
-		if restartErr != nil {
-			return restartErr
-		}
-		if scheduled {
-			return errors.New("display manager restart scheduled; rerun ctlr install after logging in again")
-		}
+	if err != nil {
 		return err
 	}
-	if err == nil && isWaylandSession() {
-		err = installGNOMEWaylandShortcuts(ctx, bundled)
+	// Everything below survives a session restart, so a single install is enough.
+	if reload {
+		fmt.Println(gnomeLogoutHint)
+		fmt.Println("The install continues now; after logging in again no rerun is needed.")
+		scheduled, restartErr := offerDisplayManagerRestart(ctx, input)
+		if restartErr != nil {
+			fmt.Printf("Cannot restart the display manager: %v\n", restartErr)
+		}
+		if scheduled {
+			fmt.Println("Display manager restart scheduled; ctlr starts with the new session.")
+		}
 	}
+	err = installGNOMEShortcuts(ctx, bundled)
 	return err
 }
 
@@ -223,25 +225,28 @@ func offerDisplayManagerRestart(ctx context.Context, input *bufio.Reader) (bool,
 	return true, nil
 }
 
-func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject, confirm func(string) bool) error {
+// prepareGNOMEExtension makes the ctlr extension available. reload reports
+// that GNOME Shell must load it in a new graphical session; the caller
+// continues installing because shortcuts and autostart survive a restart.
+func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject, confirm func(string) bool) (reload bool, err error) {
 	query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
 	probeErr := bundled.probe(query)
 	cancel()
 	if probeErr == nil {
-		return nil
+		return false, nil
 	}
 	query, cancel = context.WithTimeout(ctx, gnomeRequestTimeout)
 	defer cancel()
 	var enabled dbus.Variant
 	if err := extensions.CallWithContext(query, "org.freedesktop.DBus.Properties.Get", 0, gnomeExtensionService, "UserExtensionsEnabled").Store(&enabled); err != nil {
-		return fmt.Errorf("check GNOME extension settings: %w", err)
+		return false, fmt.Errorf("check GNOME extension settings: %w", err)
 	}
 	allowed, ok := enabled.Value().(bool)
 	if !ok {
-		return fmt.Errorf("GNOME returned user extension status of type %T, expected boolean", enabled.Value())
+		return false, fmt.Errorf("GNOME returned user extension status of type %T, expected boolean", enabled.Value())
 	}
 	if !allowed {
-		return errors.New(`GNOME user extensions are disabled. Enable them in the Extensions app or run as your desktop user:
+		return false, errors.New(`GNOME user extensions are disabled. Enable them in the Extensions app or run as your desktop user:
   gdbus call --session --dest org.gnome.Shell \
     --object-path /org/gnome/Shell \
     --method org.freedesktop.DBus.Properties.Set \
@@ -250,80 +255,122 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 	}
 	var info map[string]dbus.Variant
 	if err := extensions.CallWithContext(query, gnomeExtensionService+".GetExtensionInfo", 0, gnomeExtensionID).Store(&info); err != nil {
-		return fmt.Errorf("check GNOME extension status: %w", err)
+		return false, fmt.Errorf("check GNOME extension status: %w", err)
 	}
 	newInstall := len(info) == 0
+	dirPresent := false
 	action := "Enable"
 	var major string
 	if newInstall {
 		var version dbus.Variant
 		if err := extensions.CallWithContext(query, "org.freedesktop.DBus.Properties.Get", 0, gnomeExtensionService, "ShellVersion").Store(&version); err != nil {
-			return fmt.Errorf("read GNOME Shell version: %w", err)
+			return false, fmt.Errorf("read GNOME Shell version: %w", err)
 		}
 		shellVersion, _ := version.Value().(string)
 		major, _, _ = strings.Cut(shellVersion, ".")
 		if major != "43" && major != "45" && major != "48" {
-			return fmt.Errorf("the bundled extension supports GNOME Shell 43, 45, and 48, not %q", shellVersion)
+			return false, fmt.Errorf("the bundled extension supports GNOME Shell 43, 45, and 48, not %q", shellVersion)
 		}
 		dir, err := gnomeExtensionDir()
 		if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := os.Lstat(dir); err == nil {
-			return fmt.Errorf("the ctlr GNOME extension already exists at %q, but GNOME Shell has not loaded it. %w", dir, errGNOMESessionReload)
+			// Already on disk, but Shell has not loaded it yet.
+			dirPresent = true
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("check local GNOME extension directory: %w", err)
+			return false, fmt.Errorf("check local GNOME extension directory: %w", err)
 		}
 		action = "Install and enable"
 	} else {
 		state, _ := info["state"].Value().(float64)
 		if state == 4 { // OUT_OF_DATE.
-			return errors.New("the installed ctlr extension is incompatible with this GNOME Shell; run ctlr uninstall, then ctlr install to select the matching bundle")
+			return false, errors.New("the installed ctlr extension is incompatible with this GNOME Shell; run ctlr uninstall, then ctlr install to select the matching bundle")
 		}
 		if state == 1 {
-			return fmt.Errorf("the loaded ctlr extension lacks the current API; run ctlr uninstall, then ctlr install: %w", probeErr)
+			return false, fmt.Errorf("the loaded ctlr extension lacks the current API; run ctlr uninstall, then ctlr install: %w", probeErr)
 		}
 		if state != 2 && state != 6 { // DISABLED or INITIALIZED in GNOME Shell 43.
 			detail, _ := info["error"].Value().(string)
-			return fmt.Errorf("installed GNOME extension API is unavailable (state %g, error %q); check the Extensions app: %w", state, detail, probeErr)
+			return false, fmt.Errorf("installed GNOME extension API is unavailable (state %g, error %q); check the Extensions app: %w", state, detail, probeErr)
 		}
 	}
 	cancel()
 	if !confirm(action) {
-		return errors.New("GNOME extension setup was not confirmed; rerun ctlr install in an interactive terminal")
+		return false, errors.New("GNOME extension setup was not confirmed; rerun ctlr install in an interactive terminal")
 	}
-	if newInstall {
+	if newInstall && !dirPresent {
 		if err := installGNOMEBundle(ctx, major); err != nil {
-			return err
+			return false, err
 		}
 	}
 	query, cancel = context.WithTimeout(ctx, gnomeRequestTimeout)
 	var success bool
-	err := extensions.CallWithContext(query, gnomeExtensionService+".EnableExtension", 0, gnomeExtensionID).Store(&success)
+	err = extensions.CallWithContext(query, gnomeExtensionService+".EnableExtension", 0, gnomeExtensionID).Store(&success)
 	cancel()
 	if err != nil || !success {
-		if newInstall {
-			return fmt.Errorf("the ctlr GNOME extension was installed but could not be enabled. %w", errGNOMESessionReload)
+		if !newInstall {
+			if err != nil {
+				return false, fmt.Errorf("enable the ctlr GNOME extension: %w", err)
+			}
+			return false, errors.New("GNOME could not enable the ctlr extension; check the Extensions app")
 		}
-		if err != nil {
-			return fmt.Errorf("enable the ctlr GNOME extension: %w", err)
+		// Shell does not know the freshly installed extension yet. Record it
+		// in the enabled list so the next session loads it automatically.
+		listed, listErr := enableGNOMEExtensionOnDisk(ctx)
+		if listErr != nil {
+			return false, fmt.Errorf("the ctlr GNOME extension was installed but could not be enabled: %w", listErr)
 		}
-		return errors.New("GNOME could not enable the ctlr extension; check the Extensions app")
+		if !listed {
+			return false, errors.New("the ctlr GNOME extension was installed but could not be enabled. " + gnomeLogoutHint)
+		}
+		return true, nil
 	}
 	query, cancel = context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for {
 		if err := bundled.probe(query); err == nil {
-			return nil
+			return false, nil
 		} else {
 			probeErr = err
 		}
 		select {
 		case <-query.Done():
-			return fmt.Errorf("GNOME input source extension did not become available: %w", probeErr)
+			return false, fmt.Errorf("GNOME input source extension did not become available: %w", probeErr)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// enableGNOMEExtensionOnDisk adds the ctlr extension to the enabled list in
+// gsettings so the next GNOME session loads it.
+func enableGNOMEExtensionOnDisk(ctx context.Context) (bool, error) {
+	schema := "org.gnome.shell"
+	key := "enabled-extensions"
+	query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(query, "gsettings", "get", schema, key).Output()
+	if err != nil {
+		return false, fmt.Errorf("gsettings get %s %s: %w", schema, key, err)
+	}
+	value := strings.TrimSpace(string(out))
+	value = strings.TrimPrefix(value, "@as ")
+	if value == "" || value == "[]" {
+		value = "[]"
+	}
+	if !strings.Contains(value, gnomeExtensionID) {
+		list := strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
+		if list != "" {
+			list += ", "
+		}
+		value = "[" + list + "'" + gnomeExtensionID + "']"
+		query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
+		defer cancel()
+		if err := exec.CommandContext(query, "gsettings", "set", schema, key, value).Run(); err != nil {
+			return false, fmt.Errorf("gsettings set %s %s: %w", schema, key, err)
+		}
+	}
+	return true, nil
 }
 
 func gnomeExtensionDir() (string, error) {

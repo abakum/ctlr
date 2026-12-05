@@ -79,6 +79,8 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 		state                                                      float64
 		thirdReady, bundledReady, disabled, consent, notDiscovered bool
 		installedOnDisk                                            bool
+		reload                                                     bool
+		gsettingsListed                                            bool
 	}{
 		{name: "ignores third-party extension", thirdReady: true, version: "43.9", consent: true, action: "Install and enable"},
 		{name: "both working", thirdReady: true, bundledReady: true},
@@ -87,8 +89,8 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 		{name: "install GNOME 45", version: "45.0", consent: true, action: "Install and enable"},
 		{name: "install GNOME 48", version: "48.0", consent: true, action: "Install and enable"},
 		{name: "decline install", version: "43.9", action: "Install and enable", failure: "not confirmed"},
-		{name: "needs fresh session", version: "43.9", consent: true, action: "Install and enable", notDiscovered: true, failure: "gnome-session-quit --logout"},
-		{name: "already installed but not discovered", version: "43.9", installedOnDisk: true, failure: "gnome-session-quit --logout"},
+		{name: "needs fresh session", version: "43.9", consent: true, action: "Install and enable", notDiscovered: true, reload: true, gsettingsListed: true},
+		{name: "already installed but not discovered", version: "43.9", consent: true, action: "Install and enable", installedOnDisk: true, notDiscovered: true, reload: true, gsettingsListed: true},
 		{name: "unsupported Shell", version: "46.0", failure: "supports GNOME Shell 43, 45, and 48"},
 		{name: "enable", state: 2, consent: true, action: "Enable"},
 		{name: "decline enable", state: 2, action: "Enable", failure: "not confirmed"},
@@ -111,6 +113,12 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 			marker := filepath.Join(dir, "installed")
 			t.Setenv("CTLR_TEST_INSTALL_MARKER", marker)
 			if err := os.WriteFile(filepath.Join(dir, "gnome-extensions"), []byte("#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = install ] && [ -s \"$2\" ] && printf installed > \"$CTLR_TEST_INSTALL_MARKER\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			gsettingsMarker := filepath.Join(dir, "gsettings-listed")
+			t.Setenv("CTLR_TEST_GSETTINGS_MARKER", gsettingsMarker)
+			gsettings := "#!/bin/sh\n[ \"$1 $2\" = 'set org.gnome.shell' ] && [ \"$3\" = enabled-extensions ] && printf listed > \"$CTLR_TEST_GSETTINGS_MARKER\"\n[ \"$1 $2 $3\" = 'get org.gnome.shell enabled-extensions' ] && printf '@as []'\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(dir, "gsettings"), []byte(gsettings), 0700); err != nil {
 				t.Fatal(err)
 			}
 			var ready atomic.Bool
@@ -168,16 +176,22 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 			defer cancel()
 			name := conn.Names()[0]
 			bundled := gnomeSourceAPI{conn.Object(name, ctlrSourcePath), ctlrSourceInterface}
-			err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath), func(action string) bool { prompt = action; return tc.consent })
+			reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath), func(action string) bool { prompt = action; return tc.consent })
 			if (tc.failure == "" && err != nil) || (tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure))) {
 				t.Fatalf("error = %v, want %q", err, tc.failure)
+			}
+			if reload != tc.reload {
+				t.Fatalf("reload = %v, want %v (error %v)", reload, tc.reload, err)
 			}
 			if prompt != tc.action || enabled.Load() != tc.consent {
 				t.Fatalf("prompt = %q, want %q; enable called = %v", prompt, tc.action, enabled.Load())
 			}
 			_, statErr := os.Stat(marker)
-			if (statErr == nil) != (tc.consent && tc.state == 0) {
+			if (statErr == nil) != (tc.consent && tc.state == 0 && !tc.installedOnDisk) {
 				t.Fatalf("local installer marker: %v", statErr)
+			}
+			if _, listErr := os.Stat(gsettingsMarker); (listErr == nil) != tc.gsettingsListed {
+				t.Fatalf("gsettings listed: %v", listErr)
 			}
 		})
 	}
