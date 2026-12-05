@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,6 +72,36 @@ func TestGNOMEX11FallbackUntilExtensionResponds(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("X11 fallback was invoked: %v", err)
+	}
+}
+
+func TestDisplayManagerRestartCommand(t *testing.T) {
+	linuxInputTestCommands(t)
+	linuxInputTestCommand(t, "systemctl", `
+case "$*" in
+  'is-active --quiet display-manager.service') [ "$TEST_UNIT" != inactive ] ;;
+  'show --property=Id --value display-manager.service') printf '%s\n' "$TEST_UNIT" ;;
+  *) exit 1 ;;
+esac
+`)
+	linuxInputTestCommand(t, "sudo", "exit 1")
+	for _, unit := range []string{"gdm.service", "gdm3.service", "inactive", "display-manager.service", "gdm.service; other.service", ""} {
+		t.Setenv("TEST_UNIT", unit)
+		cmd, err := displayManagerRestartCommand(context.Background())
+		if unit != "gdm.service" && unit != "gdm3.service" {
+			if err == nil {
+				t.Errorf("accepted display manager %q", unit)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("resolve %q: %v", unit, err)
+		}
+		script := fmt.Sprintf("systemctl stop %s || exit; loginctl terminate-user %d; sleep 2; systemctl start %s", unit, os.Getuid(), unit)
+		want := []string{"sudo", "systemd-run", "--unit=restart", "--collect", "--on-active=5s", "/bin/bash", "-c", script}
+		if !slices.Equal(cmd.Args, want) {
+			t.Errorf("args = %q, want %q", cmd.Args, want)
+		}
 	}
 }
 

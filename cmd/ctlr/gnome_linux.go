@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ const (
 	gnomeRequestTimeout   = 750 * time.Millisecond
 	gnomeLogoutHint       = "GNOME Shell must load the extension in a new graphical session. If you can log in again locally, save your work, run `gnome-session-quit --logout`, and log back in. If you are connected over RDP, logging out will disconnect you and GNOME desktop sharing cannot log you back in. With GDM automatic login and verified backup access, schedule a reboot instead. Restarting GDM also disconnects RDP and may start an Xorg session instead of Wayland."
 )
+
+var displayManagerUnit = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@:-]*\.service$`)
 
 //go:embed gnome-extension/metadata.json gnome-extension/extension*.js
 var gnomeBundle embed.FS
@@ -203,22 +206,41 @@ func offerDisplayManagerRestart(ctx context.Context, input *bufio.Reader) (bool,
 	if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
 		return false, nil
 	}
-	fmt.Println("Restarting the display manager closes its graphical sessions and disconnects RDP. Save your work. If remote, verify automatic login and backup access first.")
+	fmt.Println("This closes graphical sessions and terminates all sessions of your user, including RDP and SSH. Save your work. If remote, verify automatic login and backup access first.")
 	fmt.Print("Restart the display manager now? [y/N] ")
 	answer, err := input.ReadString('\n')
 	answer = strings.TrimSpace(answer)
 	if err != nil || (!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
 		return false, nil
 	}
-	if err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "display-manager.service").Run(); err != nil {
-		return false, fmt.Errorf("no active display-manager.service; start a new graphical session manually: %w", err)
+	cmd, err := displayManagerRestartCommand(ctx)
+	if err != nil {
+		return false, err
 	}
-	cmd := exec.CommandContext(ctx, "sudo", "systemd-run", "--collect", "--on-active=5s", "systemctl", "restart", "display-manager.service")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return false, fmt.Errorf("schedule display manager restart: %w", err)
 	}
 	return true, nil
+}
+
+func displayManagerRestartCommand(ctx context.Context) (*exec.Cmd, error) {
+	const alias = "display-manager.service"
+	if err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", alias).Run(); err != nil {
+		return nil, fmt.Errorf("no active %s; start a new graphical session manually: %w", alias, err)
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=Id", "--value", alias).Output()
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", alias, err)
+	}
+	unit := strings.TrimSpace(string(out))
+	if unit == alias || !displayManagerUnit.MatchString(unit) {
+		return nil, fmt.Errorf("cannot resolve %s to a concrete service (got %q)", alias, unit)
+	}
+	// Use the invoking UID, not the root user of the transient service. Always
+	// try to bring the display manager back even if logind reports an error.
+	script := fmt.Sprintf("systemctl stop %s || exit; loginctl terminate-user %d; sleep 2; systemctl start %s", unit, os.Getuid(), unit)
+	return exec.CommandContext(ctx, "sudo", "systemd-run", "--unit=restart", "--collect", "--on-active=5s", "/bin/bash", "-c", script), nil
 }
 
 // prepareGNOMEExtension makes the ctlr extension available. reload reports
