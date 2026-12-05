@@ -531,6 +531,9 @@ func removeAutostart() error {
 		fmt.Printf("Autostart removed: %s\n", desktopPath)
 		err = nil
 	}
+	if pendingErr := setGNOMEShortcutsPending(false); pendingErr != nil {
+		err = errors.Join(err, fmt.Errorf("could not cancel pending GNOME shortcut setup: %w", pendingErr))
+	}
 	if extensionErr := uninstallGNOMEExtension(); extensionErr != nil {
 		err = errors.Join(err, fmt.Errorf("could not remove the ctlr GNOME extension: %w", extensionErr))
 	}
@@ -584,7 +587,7 @@ func printUsage() {
 	fmt.Println("Available commands: install, start, uninstall, stop, console")
 	fmt.Println("start: stop any running instance and start in the background")
 	if _, gnome := inputSourceDesktop(); gnome {
-		fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background, prompts to install or enable the input source GNOME extension if needed.")
+		fmt.Println("install: install and enable the GNOME input source extension if needed, add autostart, and restart ctlr in the background.")
 		fmt.Println("uninstall: remove autostart, the ctlr GNOME extension, and the ctlr layout shortcuts, and stop the running instance")
 	} else {
 		fmt.Println("install: add an autostart entry in ~/.config/autostart/ and restart in the background.")

@@ -114,7 +114,9 @@ func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) erro
 	}
 }
 
-func prepareInstall() error { return configureDarwinBindings() }
+func prepareInstall() (func(), error) { return nil, configureDarwinBindings() }
+
+func finishStartupInstall() {}
 
 func inputSourceKeyNames() [2]string {
 	keys, err := loadDarwinBindings()

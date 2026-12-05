@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -62,7 +63,6 @@ func gdbusBusArg() string {
 
 func installGNOMEShortcuts(ctx context.Context, api gnomeSourceAPI) error {
 	const listKey = gnomeShortcutListKey
-	const base = gnomeShortcutBase
 	run := dconfRun(ctx)
 	output, err := run("read", listKey)
 	if err != nil {
@@ -89,6 +89,7 @@ func installGNOMEShortcuts(ctx context.Context, api gnomeSourceAPI) error {
 		occupied[binding] = true
 		installed[strings.Trim(entry, "'")] = binding
 	}
+	var available []int
 	for i := 0; i < 2; i++ {
 		binding := fmt.Sprintf("<Control>%d", i+1)
 		path := gnomeShortcutPath(i)
@@ -105,14 +106,17 @@ func installGNOMEShortcuts(ctx context.Context, api gnomeSourceAPI) error {
 		err := api.obj.CallWithContext(query, api.iface+".ShortcutAvailable", dbus.FlagNoAutoStart, binding).Store(&free)
 		cancel()
 		if err != nil {
-			// The extension may not be loaded yet; the dconf occupancy check
-			// above still guards against conflicts.
-			free = true
+			return fmt.Errorf("check GNOME shortcut %s: %w", binding, err)
 		}
 		if !free {
 			fmt.Printf("GNOME: Ctrl+%d is already assigned; leaving it unchanged.\n", i+1)
 			continue
 		}
+		available = append(available, i)
+	}
+	for _, i := range available {
+		binding := fmt.Sprintf("<Control>%d", i+1)
+		path := gnomeShortcutPath(i)
 		command := fmt.Sprintf("gdbus call %s --dest %s --object-path %s --method %s.setLayout %d", gdbusBusArg(), gnomeShell, ctlrSourcePath, ctlrSourceInterface, i)
 		for _, setting := range [][2]string{{"name", fmt.Sprintf("ctlr: layout %d", i+1)}, {"binding", binding}, {"command", command}} {
 			if _, err := run("write", path+setting[0], "'"+setting[1]+"'"); err != nil {
@@ -137,6 +141,84 @@ func installGNOMEShortcuts(ctx context.Context, api gnomeSourceAPI) error {
 		}
 	}
 	return err
+}
+
+func gnomeShortcutsPendingPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "ctlr", "gnome-shortcuts-pending"), nil
+}
+
+func setGNOMEShortcutsPending(pending bool) error {
+	path, err := gnomeShortcutsPendingPath()
+	if err != nil {
+		return err
+	}
+	if !pending {
+		if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, nil, 0600)
+}
+
+func finishStartupInstall() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := finishGNOMEShortcuts(ctx); err != nil {
+		loge("Cannot finish GNOME shortcut setup (will retry on next login): %v", err)
+	}
+}
+
+func finishGNOMEShortcuts(ctx context.Context) error {
+	if kde, _ := inputSourceDesktop(); kde {
+		return nil
+	}
+	path, err := gnomeShortcutsPendingPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	conn := inputSourceLabelBus(ctx)
+	if conn == nil {
+		return errors.New("cannot connect to the GNOME session bus")
+	}
+	defer conn.Close()
+	api := gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
+		err := api.probe(query)
+		cancel()
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("GNOME extension did not become available: %w", err)
+		case <-ticker.C:
+		}
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := installGNOMEShortcuts(ctx, api); err != nil {
+		return err
+	}
+	return setGNOMEShortcutsPending(false)
 }
 
 func uninstallGNOMEShortcuts(ctx context.Context) error {
@@ -308,9 +390,6 @@ func installKDECommandShortcut(ctx context.Context, accel dbus.BusObject, index 
 
 // uninstallKDEShortcuts unregisters the ctlr command shortcuts and removes their desktop files.
 func uninstallKDEShortcuts() error {
-	if kde, _ := inputSourceDesktop(); !kde {
-		return nil
-	}
 	dir, err := kdeShortcutDir()
 	if err != nil {
 		return err
@@ -319,24 +398,20 @@ func uninstallKDEShortcuts() error {
 	defer cancel()
 	var errs []error
 	if conn := inputSourceLabelBus(ctx); conn != nil {
-		accel := conn.Object("org.kde.kglobalaccel", "/kglobalaccel")
-		for i := 0; i < 2; i++ {
-			id := kdeShortcutID(i)
-			var keys []int32
-			err := accel.CallWithContext(ctx, "org.kde.KGlobalAccel.shortcut", dbus.FlagNoAutoStart, id).Store(&keys)
-			if err == nil && len(keys) == 0 {
-				continue
-			}
-			if err == nil {
-				err = accel.CallWithContext(ctx, "org.kde.KGlobalAccel.unregister", 0, id[0], id[1]).Err
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("unregister KDE Ctrl+%d: %w", i+1, err))
+		const service = "org.kde.kglobalaccel"
+		var running bool
+		if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, service).Store(&running); err != nil {
+			errs = append(errs, fmt.Errorf("check KDE shortcut service: %w", err))
+		} else if running {
+			accel := conn.Object(service, "/kglobalaccel")
+			for i := 0; i < 2; i++ {
+				id := kdeShortcutID(i)
+				if err := accel.CallWithContext(ctx, "org.kde.KGlobalAccel.unregister", dbus.FlagNoAutoStart, id[0], id[1]).Err; err != nil {
+					errs = append(errs, fmt.Errorf("unregister KDE layout %d: %w", i+1, err))
+				}
 			}
 		}
 		conn.Close()
-	} else {
-		errs = append(errs, errors.New("cannot connect to the KDE session bus"))
 	}
 	for i := 0; i < 2; i++ {
 		id := kdeShortcutID(i)
@@ -348,7 +423,7 @@ func uninstallKDEShortcuts() error {
 			errs = append(errs, err)
 			continue
 		}
-		fmt.Printf("KDE: removed Ctrl+%d shortcut %s.\n", i+1, id[0])
+		fmt.Printf("KDE: removed shortcut file %s.\n", id[0])
 	}
 	return errors.Join(errs...)
 }

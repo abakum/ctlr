@@ -24,15 +24,17 @@ func main() {
 			if err := stopTask(); err != nil {
 				loge("Cannot stop: %v", err)
 			}
+			go finishStartupInstall()
 			startConsole(context.Background(), false)
 			return
 		case "install":
-			if err := prepareInstall(); err != nil {
-				loge("Cannot prepare installation: %v", err)
+			prepareErr, autostartErr := install(prepareInstall, installAutostart)
+			if prepareErr != nil {
+				loge("Cannot prepare installation: %v", prepareErr)
 				os.Exit(1)
 			}
-			if err := installAutostart(); err != nil {
-				loge("Cannot configure autostart: %v", err)
+			if autostartErr != nil {
+				loge("Cannot configure autostart: %v", autostartErr)
 			}
 			fallthrough
 		case "start":
@@ -68,6 +70,20 @@ func main() {
 
 	fmt.Println("Started in the background.")
 	printInputSourceLabels(inputSourceKeyNames())
+}
+
+func install(prepare func() (func(), error), autostart func() error) (prepareErr, autostartErr error) {
+	afterInstall, err := prepare()
+	if err != nil {
+		return err, nil
+	}
+	if err := autostart(); err != nil {
+		return nil, err
+	}
+	if afterInstall != nil {
+		afterInstall()
+	}
+	return nil, nil
 }
 
 func printInputSourceLabels(keys [2]string) {

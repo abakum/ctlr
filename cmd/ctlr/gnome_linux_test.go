@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,25 +76,23 @@ func TestGNOMEX11FallbackUntilExtensionResponds(t *testing.T) {
 
 func TestPrepareGNOMEExtension(t *testing.T) {
 	for _, tc := range []struct {
-		name, version, action, failure                             string
-		state                                                      float64
-		thirdReady, bundledReady, disabled, consent, notDiscovered bool
-		installedOnDisk                                            bool
-		reload                                                     bool
-		gsettingsListed                                            bool
+		name, version, failure                                        string
+		state                                                         float64
+		thirdReady, bundledReady, disabled, wantEnable, notDiscovered bool
+		installedOnDisk                                               bool
+		reload                                                        bool
+		gsettingsListed                                               bool
 	}{
-		{name: "ignores third-party extension", thirdReady: true, version: "43.9", consent: true, action: "Install and enable"},
+		{name: "ignores third-party extension", thirdReady: true, version: "43.9", wantEnable: true},
 		{name: "both working", thirdReady: true, bundledReady: true},
 		{name: "bundled working", bundledReady: true},
-		{name: "install", version: "43.9", consent: true, action: "Install and enable"},
-		{name: "install GNOME 45", version: "45.0", consent: true, action: "Install and enable"},
-		{name: "install GNOME 48", version: "48.0", consent: true, action: "Install and enable"},
-		{name: "decline install", version: "43.9", action: "Install and enable", failure: "not confirmed"},
-		{name: "needs fresh session", version: "43.9", consent: true, action: "Install and enable", notDiscovered: true, reload: true, gsettingsListed: true},
-		{name: "already installed but not discovered", version: "43.9", consent: true, action: "Install and enable", installedOnDisk: true, notDiscovered: true, reload: true, gsettingsListed: true},
+		{name: "install", version: "43.9", wantEnable: true},
+		{name: "install GNOME 45", version: "45.0", wantEnable: true},
+		{name: "install GNOME 48", version: "48.0", wantEnable: true},
+		{name: "needs fresh session", version: "43.9", wantEnable: true, notDiscovered: true, reload: true, gsettingsListed: true},
+		{name: "already installed but not discovered", version: "43.9", wantEnable: true, installedOnDisk: true, notDiscovered: true, reload: true, gsettingsListed: true},
 		{name: "unsupported Shell", version: "46.0", failure: "supports GNOME Shell 43, 45, and 48"},
-		{name: "enable", state: 2, consent: true, action: "Enable"},
-		{name: "decline enable", state: 2, action: "Enable", failure: "not confirmed"},
+		{name: "enable", state: 2, wantEnable: true},
 		{name: "incompatible", state: 4, failure: "run ctlr uninstall, then ctlr install"},
 		{name: "enabled with obsolete API", state: 1, failure: "lacks the current API"},
 		{name: "broken", state: 3, failure: "state 3"},
@@ -117,14 +116,21 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 			}
 			gsettingsMarker := filepath.Join(dir, "gsettings-listed")
 			t.Setenv("CTLR_TEST_GSETTINGS_MARKER", gsettingsMarker)
-			gsettings := "#!/bin/sh\n[ \"$1 $2\" = 'set org.gnome.shell' ] && [ \"$3\" = enabled-extensions ] && printf listed > \"$CTLR_TEST_GSETTINGS_MARKER\"\n[ \"$1 $2 $3\" = 'get org.gnome.shell enabled-extensions' ] && printf '@as []'\nexit 0\n"
+			gsettings := `#!/bin/sh
+case "$1 $2 $3" in
+  'get org.gnome.shell enabled-extensions') printf '%s' "['other', '${CTLR_TEST_UUID}.suffix']" ;;
+  'get org.gnome.shell disabled-extensions') printf '%s' "['other', '${CTLR_TEST_UUID}']" ;;
+  'set org.gnome.shell enabled-extensions'|'set org.gnome.shell disabled-extensions') printf '%s %s\n' "$3" "$4" >> "$CTLR_TEST_GSETTINGS_MARKER" ;;
+  *) exit 1 ;;
+esac
+`
+			t.Setenv("CTLR_TEST_UUID", gnomeExtensionID)
 			if err := os.WriteFile(filepath.Join(dir, "gsettings"), []byte(gsettings), 0700); err != nil {
 				t.Fatal(err)
 			}
 			var ready atomic.Bool
 			ready.Store(tc.bundledReady)
 			var enabled atomic.Bool
-			var prompt string
 			export := func(path dbus.ObjectPath, iface string, methods map[string]interface{}) {
 				t.Helper()
 				if err := conn.ExportMethodTable(methods, path, iface); err != nil {
@@ -176,22 +182,26 @@ func TestPrepareGNOMEExtension(t *testing.T) {
 			defer cancel()
 			name := conn.Names()[0]
 			bundled := gnomeSourceAPI{conn.Object(name, ctlrSourcePath), ctlrSourceInterface}
-			reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath), func(action string) bool { prompt = action; return tc.consent })
+			reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath))
 			if (tc.failure == "" && err != nil) || (tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure))) {
 				t.Fatalf("error = %v, want %q", err, tc.failure)
 			}
 			if reload != tc.reload {
 				t.Fatalf("reload = %v, want %v (error %v)", reload, tc.reload, err)
 			}
-			if prompt != tc.action || enabled.Load() != tc.consent {
-				t.Fatalf("prompt = %q, want %q; enable called = %v", prompt, tc.action, enabled.Load())
+			if enabled.Load() != tc.wantEnable {
+				t.Fatalf("enable called = %v, want %v", enabled.Load(), tc.wantEnable)
 			}
 			_, statErr := os.Stat(marker)
-			if (statErr == nil) != (tc.consent && tc.state == 0 && !tc.installedOnDisk) {
+			if (statErr == nil) != (tc.wantEnable && tc.state == 0 && !tc.installedOnDisk) {
 				t.Fatalf("local installer marker: %v", statErr)
 			}
-			if _, listErr := os.Stat(gsettingsMarker); (listErr == nil) != tc.gsettingsListed {
+			data, listErr := os.ReadFile(gsettingsMarker)
+			if (listErr == nil) != tc.gsettingsListed {
 				t.Fatalf("gsettings listed: %v", listErr)
+			}
+			if want := fmt.Sprintf("enabled-extensions [\"other\", %q, %q]\ndisabled-extensions [\"other\"]\n", gnomeExtensionID+".suffix", gnomeExtensionID); tc.gsettingsListed && string(data) != want {
+				t.Fatalf("gsettings writes = %q, want %q", data, want)
 			}
 		})
 	}
@@ -263,6 +273,20 @@ func TestUninstallGNOMEExtension(t *testing.T) {
 			}
 			if mode != "absent" {
 				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "undiscovered" {
+				bin := t.TempDir()
+				t.Setenv("PATH", bin)
+				script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2 $3" in
+  'get org.gnome.shell enabled-extensions') printf '%%s' "['other', '%s']" ;;
+  'set org.gnome.shell enabled-extensions') [ "$4" = '["other"]' ] ;;
+  *) exit 1 ;;
+esac
+`, gnomeExtensionID)
+				if err := os.WriteFile(filepath.Join(bin, "gsettings"), []byte(script), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}

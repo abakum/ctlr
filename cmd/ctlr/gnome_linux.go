@@ -11,14 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
-
-var errGNOMESessionReload = errors.New(gnomeLogoutHint)
 
 const (
 	gnomeShell            = "org.gnome.Shell"
@@ -155,52 +154,49 @@ func switchGNOMEX11Fallback(ctx context.Context, sources []gnomeInputSource, gro
 	return nil
 }
 
-func prepareInstall() error {
+func prepareInstall() (func(), error) {
 	kde, _ := inputSourceDesktop()
 	if kde {
-		return installKDEShortcuts()
+		return nil, installKDEShortcuts()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
 	gnome, err := detectGNOME(ctx)
 	cancel()
 	if err != nil || !gnome {
-		return err
+		return nil, err
 	}
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
 	conn := inputSourceLabelBus(ctx)
 	if conn == nil {
-		return errors.New("cannot connect to the GNOME session bus")
+		return nil, errors.New("cannot connect to the GNOME session bus")
 	}
 	defer conn.Close()
 	bundled := gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}
-	input := bufio.NewReader(os.Stdin)
-	reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath), func(action string) bool {
-		if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err != nil {
-			return false
-		}
-		fmt.Printf("%s the ctlr GNOME extension? [y/N] ", action)
-		response, err := input.ReadString('\n')
-		response = strings.ToLower(strings.TrimSpace(response))
-		return err == nil && (response == "y" || response == "yes")
-	})
+	reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// Everything below survives a session restart, so a single install is enough.
-	if reload {
+	if !reload {
+		if err := installGNOMEShortcuts(ctx, bundled); err != nil {
+			return nil, err
+		}
+		return nil, setGNOMEShortcutsPending(false)
+	}
+	if err := setGNOMEShortcutsPending(true); err != nil {
+		return nil, err
+	}
+	return func() {
 		fmt.Println(gnomeLogoutHint)
-		fmt.Println("The install continues now; after logging in again no rerun is needed.")
-		scheduled, restartErr := offerDisplayManagerRestart(ctx, input)
+		fmt.Println("Autostart is configured. Shortcuts will be checked after you log in again; no rerun is needed.")
+		scheduled, restartErr := offerDisplayManagerRestart(context.Background(), bufio.NewReader(os.Stdin))
 		if restartErr != nil {
 			fmt.Printf("Cannot restart the display manager: %v\n", restartErr)
 		}
 		if scheduled {
 			fmt.Println("Display manager restart scheduled; ctlr starts with the new session.")
 		}
-	}
-	err = installGNOMEShortcuts(ctx, bundled)
-	return err
+	}, nil
 }
 
 func offerDisplayManagerRestart(ctx context.Context, input *bufio.Reader) (bool, error) {
@@ -228,7 +224,7 @@ func offerDisplayManagerRestart(ctx context.Context, input *bufio.Reader) (bool,
 // prepareGNOMEExtension makes the ctlr extension available. reload reports
 // that GNOME Shell must load it in a new graphical session; the caller
 // continues installing because shortcuts and autostart survive a restart.
-func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject, confirm func(string) bool) (reload bool, err error) {
+func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject) (reload bool, err error) {
 	query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
 	probeErr := bundled.probe(query)
 	cancel()
@@ -259,7 +255,6 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 	}
 	newInstall := len(info) == 0
 	dirPresent := false
-	action := "Enable"
 	var major string
 	if newInstall {
 		var version dbus.Variant
@@ -281,7 +276,6 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("check local GNOME extension directory: %w", err)
 		}
-		action = "Install and enable"
 	} else {
 		state, _ := info["state"].Value().(float64)
 		if state == 4 { // OUT_OF_DATE.
@@ -296,9 +290,6 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 		}
 	}
 	cancel()
-	if !confirm(action) {
-		return false, errors.New("GNOME extension setup was not confirmed; rerun ctlr install in an interactive terminal")
-	}
 	if newInstall && !dirPresent {
 		if err := installGNOMEBundle(ctx, major); err != nil {
 			return false, err
@@ -317,12 +308,8 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 		}
 		// Shell does not know the freshly installed extension yet. Record it
 		// in the enabled list so the next session loads it automatically.
-		listed, listErr := enableGNOMEExtensionOnDisk(ctx)
-		if listErr != nil {
+		if listErr := setGNOMEExtensionEnabledOnDisk(ctx, true); listErr != nil {
 			return false, fmt.Errorf("the ctlr GNOME extension was installed but could not be enabled: %w", listErr)
-		}
-		if !listed {
-			return false, errors.New("the ctlr GNOME extension was installed but could not be enabled. " + gnomeLogoutHint)
 		}
 		return true, nil
 	}
@@ -342,35 +329,50 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 	}
 }
 
-// enableGNOMEExtensionOnDisk adds the ctlr extension to the enabled list in
-// gsettings so the next GNOME session loads it.
-func enableGNOMEExtensionOnDisk(ctx context.Context) (bool, error) {
-	schema := "org.gnome.shell"
-	key := "enabled-extensions"
-	query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(query, "gsettings", "get", schema, key).Output()
-	if err != nil {
-		return false, fmt.Errorf("gsettings get %s %s: %w", schema, key, err)
+func setGNOMEExtensionEnabledOnDisk(ctx context.Context, enable bool) error {
+	const schema = "org.gnome.shell"
+	keys := []string{"enabled-extensions"}
+	if enable {
+		// GNOME gives the disabled list priority over the enabled list.
+		keys = append(keys, "disabled-extensions")
 	}
-	value := strings.TrimSpace(string(out))
-	value = strings.TrimPrefix(value, "@as ")
-	if value == "" || value == "[]" {
-		value = "[]"
-	}
-	if !strings.Contains(value, gnomeExtensionID) {
-		list := strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
-		if list != "" {
-			list += ", "
-		}
-		value = "[" + list + "'" + gnomeExtensionID + "']"
+	updates := make(map[string]string)
+	for _, key := range keys {
 		query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
-		defer cancel()
-		if err := exec.CommandContext(query, "gsettings", "set", schema, key, value).Run(); err != nil {
-			return false, fmt.Errorf("gsettings set %s %s: %w", schema, key, err)
+		out, err := exec.CommandContext(query, "gsettings", "get", schema, key).Output()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("gsettings get %s %s: %w", schema, key, err)
+		}
+		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "@as "))
+		array, err := dbus.ParseVariant(value, dbus.SignatureOf([]string{}))
+		entries, ok := array.Value().([]string)
+		if err != nil || !ok || !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
+			return fmt.Errorf("invalid GNOME %s list: %q", key, out)
+		}
+		hasID := slices.Contains(entries, gnomeExtensionID)
+		wantID := enable && key == "enabled-extensions"
+		if hasID == wantID {
+			continue
+		}
+		if wantID {
+			entries = append(entries, gnomeExtensionID)
+		} else {
+			entries = slices.DeleteFunc(entries, func(id string) bool { return id == gnomeExtensionID })
+		}
+		updates[key] = dbus.MakeVariant(entries).String()
+	}
+	for _, key := range keys {
+		if value, ok := updates[key]; ok {
+			query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
+			out, err := exec.CommandContext(query, "gsettings", "set", schema, key, value).CombinedOutput()
+			cancel()
+			if err != nil {
+				return fmt.Errorf("gsettings set %s %s: %w: %s", schema, key, err, strings.TrimSpace(string(out)))
+			}
 		}
 	}
-	return true, nil
+	return nil
 }
 
 func gnomeExtensionDir() (string, error) {
@@ -429,6 +431,9 @@ func uninstallGNOMEExtension() error {
 		}
 	}
 	// The ZIP can be on disk before Shell discovers it.
+	if err := setGNOMEExtensionEnabledOnDisk(ctx, false); err != nil {
+		return err
+	}
 	return os.RemoveAll(dir)
 }
 
