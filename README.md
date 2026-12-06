@@ -96,11 +96,25 @@ instance in the current session. Disable any duplicate KDE autostart entry or
 custom service so only the intended desktop entry starts `ctlr`.
 
 On a local X11 session, a standalone left or right Ctrl tap in a focused
-Remmina connection window also attempts to send `Ctrl+1` or `Ctrl+2`.
-Window detection cannot identify the active protocol in a tabbed window.
-`ctlr` injects X11 key events via XTest; Remmina handles forwarding them over
-RDP. Local layout switching still runs if forwarding is skipped or fails.
-Forwarding is skipped on local Wayland and on TCP or SSH-forwarded X displays.
+Remmina connection window or KRDC main window also attempts to send `Ctrl+1`
+or `Ctrl+2`. Window detection cannot identify the active protocol in a tabbed
+window. `ctlr` injects X11 key events via XTest; the client handles forwarding
+them to the remote desktop. Local layout switching still runs if forwarding is
+skipped or fails. Forwarding is skipped on local Wayland and on TCP or
+SSH-forwarded X displays.
+
+Detection requires `_NET_WM_PID` to name a local `remmina` or `krdc` process
+and a matching, complete two-string `WM_CLASS`. Remmina accepts `remmina` or
+`org.remmina.Remmina` in each string; KRDC requires `krdc` in both (all name
+comparisons are case-insensitive). Both require a normal, non-transient window
+consistent with keyboard focus. Remmina's existing decoration check excludes
+its profile manager; it is not applied to KRDC. KRDC detection follows its
+[application name](https://github.com/KDE/krdc/blob/master/main.cpp) and
+[Qt XCB class construction](https://github.com/qt/qtbase/blob/6.8/src/plugins/platforms/xcb/qxcbintegration.cpp).
+These properties do not prove that KRDC is connected: its start page, address
+field, and non-RDP tabs can also receive the injected chord. Custom Qt instance
+names are not accepted. Focus, process/window identity, and held modifiers or
+digit keys are rechecked before injection and between Ctrl and digit presses.
 
 The remote GNOME session needs the `Ctrl+1` and `Ctrl+2` shortcuts and the
 enabled `ctlr` Shell extension; it does not need a running `ctlr` process for
@@ -132,6 +146,12 @@ labels are from Remmina 1.4.29's English UI:
 
 The **Appearance** preference for the **“Grab all keyboard events” status
 colour** only changes the indicator colour; it does not enable grabbing.
+
+For KRDC, focus a connected remote view and first test manual `Left Ctrl+1`
+and `Right Ctrl+2`. Configure the client's keyboard capture and host key as
+needed so neither KRDC nor the local desktop consumes these chords; available
+settings vary by KRDC version. Then test standalone Ctrl taps. Detection does
+not verify keyboard capture or remote delivery.
 
 ### macOS
 
