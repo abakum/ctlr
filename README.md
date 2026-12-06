@@ -8,6 +8,10 @@ another modifier is already held or is pressed before the tap key is released.
 Caps Lock already held before a tap, or its enabled lock state, does not block
 the tap. Pressing Caps Lock while the tap key is held cancels the tap.
 
+## Install Without Go
+
+[Step-by-step installation instructions for Windows, macOS, and Linux, including Homebrew](RELEASE.md).
+
 ## Build
 
 Use Go 1.21.4 or later. On Linux or macOS, build on the target OS with cgo
