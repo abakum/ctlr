@@ -3,175 +3,396 @@
 package main
 
 /*
-#cgo LDFLAGS: -lX11 -lXtst
-#include <X11/Xlib.h>
-#include <X11/extensions/record.h>
+#cgo pkg-config: xcb
+#include <stdlib.h>
+#include <string.h>
+#include <sys/uio.h>
+#include <xcb/xcb.h>
+#include <xcb/xcbext.h>
+#include <X11/Xmd.h>
+#include <X11/extensions/XKBproto.h>
+#include <X11/extensions/recordproto.h>
+#include <X11/extensions/xtestproto.h>
+#include <linux/input.h>
+#include <sys/ioctl.h>
 
-// Go callback, implemented in Go below
-extern void xrecordInputCallback(int type, int detail);
+static xcb_extension_t record_ext = {"RECORD", 0};
+static xcb_extension_t xkb_ext = {"XKEYBOARD", 0};
 
-// C callback for XRecord, calls Go callback
-static void xrecord_intercept_cb(XPointer closure, XRecordInterceptData *data) {
-	if (data->category == XRecordFromServer) {
-		for (unsigned long i = 0; i + 8 <= data->data_len; i += 8) {
-			const unsigned char *ptr = data->data + 4 * i;
-			xrecordInputCallback(ptr[0] & 0x7F, ptr[1]);
-		}
+static unsigned int send_extension(xcb_connection_t *c, xcb_extension_t *ext,
+		uint8_t op, int isvoid, void *data, size_t size) {
+	struct iovec parts[3] = {{0}, {0}, {data, size}};
+	xcb_protocol_request_t request = {1, ext, op, isvoid};
+	return xcb_send_request(c, XCB_REQUEST_CHECKED, parts + 2, &request);
+}
+
+static int checked(xcb_connection_t *c, unsigned int sequence) {
+	xcb_void_cookie_t cookie = {sequence};
+	xcb_generic_error_t *error = xcb_request_check(c, cookie);
+	int ok = !error && sequence && !xcb_connection_has_error(c);
+	free(error);
+	return ok;
+}
+
+static int setup_xkb(xcb_connection_t *c) {
+	const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &xkb_ext);
+	if (!ext || !ext->present) return 0;
+	xkbUseExtensionReq use = {.wantedMajor = XkbMajorVersion, .wantedMinor = XkbMinorVersion};
+	unsigned int seq = send_extension(c, &xkb_ext, X_kbUseExtension, 0, &use, sizeof(use));
+	xkbUseExtensionReply *reply = xcb_wait_for_reply(c, seq, NULL);
+	int supported = reply && reply->supported;
+	free(reply);
+	if (!supported) return 0;
+	int events = XkbNewKeyboardNotifyMask | XkbMapNotifyMask;
+	xkbSelectEventsReq select = {.deviceSpec = XkbUseCoreKbd, .affectWhich = events,
+		.selectAll = events, .affectMap = XkbAllMapComponentsMask, .map = XkbAllMapComponentsMask};
+	if (!checked(c, send_extension(c, &xkb_ext, X_kbSelectEvents, 1, &select, sizeof(select)))) return 0;
+	return ext->first_event;
+}
+
+static int setup_record(xcb_connection_t *c, uint32_t id, uint32_t client, uint8_t xkb_event) {
+	const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &record_ext);
+	if (!ext || !ext->present) return 0;
+	xRecordQueryVersionReq version = {.majorVersion = 1, .minorVersion = 13};
+	unsigned int seq = send_extension(c, &record_ext, X_RecordQueryVersion, 0, &version, sizeof(version));
+	xRecordQueryVersionReply *reply = xcb_wait_for_reply(c, seq, NULL);
+	if (!reply) return 0;
+	free(reply);
+	uint8_t xkb_opcode = xcb_get_extension_data(c, &xkb_ext)->major_opcode;
+	struct {
+		xRecordCreateContextReq req;
+		uint32_t client;
+		xRecordRange range[4];
+	} create = {{.context = id, .nClients = 1, .nRanges = 4}, XRecordAllClients,
+		{{.deviceEventsFirst = XCB_KEY_PRESS, .deviceEventsLast = XCB_BUTTON_RELEASE,
+		 .coreRequestsFirst = XCB_NO_OPERATION, .coreRequestsLast = XCB_NO_OPERATION,
+		 .clientDied = 1},
+		 {.coreRequestsFirst = XCB_CHANGE_KEYBOARD_MAPPING, .coreRequestsLast = XCB_CHANGE_KEYBOARD_MAPPING},
+		 {.coreRequestsFirst = XCB_SET_MODIFIER_MAPPING, .coreRequestsLast = XCB_SET_MODIFIER_MAPPING},
+		 {.extRequestsMajorFirst = xkb_opcode, .extRequestsMajorLast = xkb_opcode,
+		  .extRequestsMinorFirst = X_kbSetMap, .extRequestsMinorLast = X_kbGetKbdByName}}};
+	if (!checked(c, send_extension(c, &record_ext, X_RecordCreateContext, 1, &create, sizeof(create)))) return 0;
+	// The control client is selected separately so the stream only contains its
+	// QueryKeymap replies and XKB notifications, not other clients' copies.
+	struct {
+		xRecordRegisterClientsReq req;
+		uint32_t client;
+		xRecordRange range[2];
+	} register_client = {{.context = id, .nClients = 1, .nRanges = 2}, client,
+		{{.coreRepliesFirst = XCB_QUERY_KEYMAP, .coreRepliesLast = XCB_QUERY_KEYMAP,
+		 .deliveredEventsFirst = xkb_event, .deliveredEventsLast = xkb_event},
+		 {.deliveredEventsFirst = XCB_MAPPING_NOTIFY, .deliveredEventsLast = XCB_MAPPING_NOTIFY}}};
+	return checked(c, send_extension(c, &record_ext, X_RecordRegisterClients, 1, &register_client, sizeof(register_client))) ? xkb_opcode : 0;
+}
+
+static unsigned int enable_record(xcb_connection_t *c, uint32_t id) {
+	xRecordEnableContextReq enable = {.context = id};
+	return send_extension(c, &record_ext, X_RecordEnableContext, 0, &enable, sizeof(enable));
+}
+
+static void *get_xkb_map(xcb_connection_t *c) {
+	xkbGetMapReq map = {.deviceSpec = XkbUseCoreKbd, .full = XkbKeySymsMask | XkbModifierMapMask};
+	return xcb_wait_for_reply(c, send_extension(c, &xkb_ext, X_kbGetMap, 0, &map, sizeof(map)), NULL);
+}
+
+static int record_marked_chord(int digit) {
+	xcb_connection_t *c = xcb_connect(NULL, NULL);
+	xcb_extension_t xtest = {"XTEST", 0};
+	xcb_protocol_request_t nop = {1, NULL, XCB_NO_OPERATION, 1};
+	char marker[8] = {0, 0, 0, 0, 'C', 'T', 'L', '['};
+	struct iovec parts[3] = {{0}, {0}, {marker, sizeof(marker)}};
+	int ok = checked(c, xcb_send_request(c, XCB_REQUEST_CHECKED, parts + 2, &nop));
+	xXTestFakeInputReq key = {.type = XCB_KEY_PRESS, .detail = 37};
+	ok &= checked(c, send_extension(c, &xtest, X_XTestFakeInput, 1, &key, sizeof(key)));
+	if (digit) {
+		key.detail = 10;
+		ok &= checked(c, send_extension(c, &xtest, X_XTestFakeInput, 1, &key, sizeof(key)));
+		key.type = XCB_KEY_RELEASE;
+		ok &= checked(c, send_extension(c, &xtest, X_XTestFakeInput, 1, &key, sizeof(key)));
 	}
-	XRecordFreeData(data);
+	key.type = XCB_KEY_RELEASE;
+	key.detail = 37;
+	ok &= checked(c, send_extension(c, &xtest, X_XTestFakeInput, 1, &key, sizeof(key)));
+	marker[7] = ']';
+	parts[2] = (struct iovec){marker, sizeof(marker)};
+	ok &= checked(c, xcb_send_request(c, XCB_REQUEST_CHECKED, parts + 2, &nop));
+	xcb_disconnect(c);
+	return ok;
 }
 
-// Wrapper to create record context (handles XRecordAllClients internally)
-static XRecordContext create_xrecord_context(Display *ctrl, XRecordRange *range) {
-	XRecordClientSpec client = XRecordAllClients;
-	return XRecordCreateContext(ctrl, 0, &client, 1, &range, 1);
-}
-
-// Wrapper to enable record context (blocking call)
-static int enable_xrecord(Display *data, XRecordContext ctx) {
-	return XRecordEnableContext(data, ctx, xrecord_intercept_cb, NULL);
+static int evdev_key_state(int fd, unsigned char *down, size_t size) {
+	unsigned long bits[(KEY_MAX + 1) / (8 * sizeof(unsigned long))] = {0};
+	if (ioctl(fd, EVIOCGKEY(sizeof(bits)), bits) < 0) return 0;
+	for (size_t i = 0; i < size; i++) {
+		down[i] = (bits[i / (8 * sizeof(unsigned long))] >> (i % (8 * sizeof(unsigned long)))) & 1;
+	}
+	return 1;
 }
 */
 import "C"
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
-	"os"
 	"time"
 	"unsafe"
 
 	"github.com/grafov/evdev"
+	"golang.org/x/sys/unix"
 )
 
-// x11Chan carries events from the C callback to Go.
-var x11Chan chan<- message
-
-//export xrecordInputCallback
-func xrecordInputCallback(eventType C.int, detail C.int) {
-	if x11Chan == nil {
-		return
+// xrecordMarkedChord is used by the opt-in integration test on an isolated display.
+func xrecordMarkedChord(digit bool) bool {
+	var include C.int
+	if digit {
+		include = 1
 	}
-	event := xrecordInputEvent(int(eventType), int(detail))
-	if event.Type == 0 {
-		return
-	}
-	x11Chan <- message{Events: []evdev.InputEvent{event}}
+	return C.record_marked_chord(include) != 0
 }
 
-func xrecordInputEvent(eventType, detail int) evdev.InputEvent {
-	if eventType == C.ButtonPress || eventType == C.ButtonRelease {
-		var value int32
-		if eventType == C.ButtonPress {
-			value = 1
-		}
-		// X11 uses buttons 4 through 7 for vertical and horizontal scrolling.
-		if detail >= 4 && detail <= 7 {
-			if value == 1 {
-				code := uint16(evdev.REL_WHEEL)
-				if detail >= 6 {
-					code = evdev.REL_HWHEEL
-				}
-				return evdev.InputEvent{Type: evdev.EV_REL, Code: code, Value: 1}
-			}
-		} else if detail > 0 {
-			return evdev.InputEvent{Type: evdev.EV_KEY, Code: evdev.BTN_MOUSE, Value: value}
-		}
-	} else if (eventType == C.KeyPress || eventType == C.KeyRelease) && detail >= 8 {
-		event := evdev.InputEvent{Type: evdev.EV_KEY, Code: uint16(detail - 8)}
-		if eventType == C.KeyPress {
-			event.Value = 1
-		}
-		return event
+func readXRecordKeymap(ctrl *C.xcb_connection_t) (xrecordKeymap, error) {
+	var mapping xrecordKeymap
+	reply := C.get_xkb_map(ctrl)
+	if reply == nil {
+		return mapping, fmt.Errorf("could not read XKB map")
 	}
-	return evdev.InputEvent{}
+	defer C.free(reply)
+	h := (*C.xkbGetMapReply)(reply)
+	n := int(h.length)*4 - 8 // XKB GetMap has a 40-byte fixed reply.
+	if n < 0 {
+		return mapping, fmt.Errorf("short XKB map reply")
+	}
+	return decodeXRecordKeymap(uint8(h.firstKeySym), int(h.nKeySyms), int(h.totalModMapKeys), C.GoBytes(unsafe.Add(reply, 40), C.int(n)))
 }
 
-// listenX11Record captures X11 key and button events, including VNC/XTest.
-// It blocks and runs in a separate goroutine.
-func listenX11Record(ctx context.Context, inbox chan<- message, interactive bool) {
-	if os.Getenv("DISPLAY") == "" {
-		const message = "X11: DISPLAY is not set; XRecord was not started"
-		if isWaylandSession() {
-			logo(message)
-		} else {
-			loge(message)
-		}
-		return
+func evdevHeld(device *evdev.InputDevice, left, right uint16) map[uint16]bool {
+	held := make(map[uint16]bool)
+	if len(device.Capabilities["EV_KEY"]) == 0 {
+		return held
 	}
+	var down [C.KEY_MAX + 1]C.uchar
+	if C.evdev_key_state(C.int(device.File.Fd()), &down[0], C.size_t(len(down))) == 0 {
+		return nil
+	}
+	for code, value := range down {
+		if value != 0 && evdevModifier(uint16(code), left, right) {
+			held[uint16(code)] = true
+		}
+	}
+	return held
+}
 
-	logX11Error := retryLog(interactive)
-	for {
+type xrecordMessage struct {
+	takeover chan struct{}
+	ready    bool
+	lost     bool
+	position int
+}
+
+func listenX11Record(ctx context.Context, inbox chan<- xrecordMessage, interactive bool) {
+	logError := retryLog(interactive)
+	for ctx.Err() == nil {
+		err := runX11Record(ctx, inbox, interactive)
+		if ctx.Err() != nil {
+			return
+		}
+		logError("X11: %v; falling back to evdev and retrying XRecord in 5 seconds", err)
+		if !sendInput(ctx, inbox, xrecordMessage{lost: true}) {
+			return
+		}
 		select {
 		case <-ctx.Done():
-			logo("X11: XRecord stopped")
-			return
-		default:
-		}
-
-		if err := runX11Record(ctx, inbox); err != nil {
-			logX11Error("X11: %v; restarting in 5 seconds...", err)
-			select {
-			case <-ctx.Done():
-				logo("X11: XRecord stopped")
-				return
-			case <-time.After(5 * time.Second):
-			}
-		} else {
-			logo("X11: XRecord finished")
-			return
+		case <-time.After(5 * time.Second):
 		}
 	}
 }
 
-// runX11Record creates an XRecord context and captures events.
-// It returns nil on normal completion or an error on failure.
-func runX11Record(_ context.Context, inbox chan<- message) error {
-	// Use separate display connections to create the context and read events.
-	ctrlDisplay := C.XOpenDisplay(nil)
-	if ctrlDisplay == nil {
-		return fmt.Errorf("could not open control display")
+func runX11Record(ctx context.Context, inbox chan<- xrecordMessage, interactive bool) error {
+	ctrl := C.xcb_connect(nil, nil)
+	defer C.xcb_disconnect(ctrl)
+	data := C.xcb_connect(nil, nil)
+	defer C.xcb_disconnect(data)
+	if C.xcb_connection_has_error(ctrl) != 0 || C.xcb_connection_has_error(data) != 0 {
+		return fmt.Errorf("could not connect to display")
 	}
-	defer C.XCloseDisplay(ctrlDisplay)
-
-	dataDisplay := C.XOpenDisplay(nil)
-	if dataDisplay == nil {
-		return fmt.Errorf("could not open data display")
+	xkbEvent := byte(C.setup_xkb(ctrl))
+	if xkbEvent == 0 {
+		return fmt.Errorf("could not subscribe to XKB map changes")
 	}
-	defer C.XCloseDisplay(dataDisplay)
-
-	// Check whether XRecord is supported.
-	var major, minor C.int
-	if C.XRecordQueryVersion(ctrlDisplay, &major, &minor) == 0 {
-		return fmt.Errorf("XRecord extension is not supported")
+	id := C.xcb_generate_id(ctrl)
+	client := uint32(C.xcb_get_setup(ctrl).resource_id_base)
+	xkbOpcode := byte(C.setup_record(ctrl, id, C.uint32_t(client), C.uint8_t(xkbEvent)))
+	if xkbOpcode == 0 {
+		return fmt.Errorf("could not create RECORD context")
 	}
-
-	// Capture keyboard and mouse button events.
-	recordRange := C.XRecordAllocRange()
-	if recordRange == nil {
-		return fmt.Errorf("could not allocate XRecordRange")
+	seq := C.enable_record(data, id)
+	if seq == 0 || C.xcb_flush(data) <= 0 {
+		return fmt.Errorf("could not enable RECORD context")
 	}
-	defer C.XFree(unsafe.Pointer(recordRange))
-	recordRange.device_events.first = C.KeyPress
-	recordRange.device_events.last = C.ButtonRelease
-
-	// Create a record context that captures events from all clients.
-	xrCtx := C.create_xrecord_context(ctrlDisplay, recordRange)
-	if xrCtx == 0 {
-		return fmt.Errorf("could not create XRecordContext")
+	fds := []unix.PollFd{{Fd: int32(C.xcb_get_file_descriptor(data)), Events: unix.POLLIN}}
+	var tracker xrecordTapTracker
+	var keymap xrecordKeymap
+	var snapshotPending, active bool
+	var snapshotSequence uint16
+	snapshotDeadline := time.Now().Add(2 * time.Second)
+	syntheticClients := make(map[uint32]bool)
+	refresh := func() error {
+		tracker = xrecordTapTracker{}
+		mapping, err := readXRecordKeymap(ctrl)
+		if err != nil {
+			return err
+		}
+		keymap = mapping
+		// XQueryKeymap's wire equivalent. Initialize from its intercepted
+		// reply in the RECORD stream, not from the separate connection.
+		cookie := C.xcb_query_keymap(ctrl)
+		snapshotSequence = uint16(cookie.sequence)
+		snapshotPending = true
+		snapshotDeadline = time.Now().Add(2 * time.Second)
+		var protocolError *C.xcb_generic_error_t
+		reply := C.xcb_query_keymap_reply(ctrl, cookie, &protocolError)
+		C.free(unsafe.Pointer(protocolError))
+		if reply == nil {
+			return fmt.Errorf("could not query X11 key state")
+		}
+		C.free(unsafe.Pointer(reply))
+		// Do not let map notifications accumulate on the control connection.
+		for event := C.xcb_poll_for_queued_event(ctrl); event != nil; event = C.xcb_poll_for_queued_event(ctrl) {
+			C.free(unsafe.Pointer(event))
+		}
+		return nil
 	}
-	defer C.XRecordFreeContext(ctrlDisplay, xrCtx)
-
-	// Sync the control connection so the server registers the context
-	// before XRecordEnableContext runs on the data connection.
-	C.XSync(ctrlDisplay, 0)
-
-	x11Chan = inbox
-	logo("X11: XRecord started (version %d.%d)", int(major), int(minor))
-
-	ret := C.enable_xrecord(dataDisplay, xrCtx)
-	if ret == 0 {
-		return fmt.Errorf("XRecord exited with an error")
+	for ctx.Err() == nil {
+		if (!active || snapshotPending) && time.Now().After(snapshotDeadline) {
+			return fmt.Errorf("RECORD did not deliver a key state snapshot")
+		}
+		var reply unsafe.Pointer
+		var protocolError *C.xcb_generic_error_t
+		if C.xcb_poll_for_reply(data, seq, &reply, &protocolError) == 0 {
+			if C.xcb_connection_has_error(data) != 0 {
+				return fmt.Errorf("RECORD connection lost")
+			}
+			// A legacy repeat's release and press can arrive in separate replies.
+			if active && !snapshotPending && tracker.pendingRelease && !time.Now().Before(tracker.releaseAt) {
+				if completed := tracker.flushRelease(); completed != 0 && !sendInput(ctx, inbox, xrecordMessage{position: completed}) {
+					return ctx.Err()
+				}
+			}
+			_, err := unix.Poll(fds, 20)
+			if err != nil && err != unix.EINTR {
+				return err
+			}
+			continue
+		}
+		if protocolError != nil {
+			C.free(unsafe.Pointer(protocolError))
+			C.free(reply)
+			return fmt.Errorf("RECORD enable request failed")
+		}
+		if reply == nil {
+			return fmt.Errorf("RECORD connection ended")
+		}
+		header := (*C.xRecordEnableContextReply)(reply)
+		category, source, swapped := header.category, uint32(header.idBase), header.clientSwapped != 0
+		payload := C.GoBytes(unsafe.Add(reply, 32), C.int(header.length*4))
+		C.free(reply)
+		switch category {
+		case C.XRecordStartOfData:
+			takeover := make(chan struct{})
+			if !sendInput(ctx, inbox, xrecordMessage{takeover: takeover}) {
+				return ctx.Err()
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-takeover:
+			}
+			if err := refresh(); err != nil {
+				return err
+			}
+		case C.XRecordEndOfData:
+			return fmt.Errorf("RECORD context ended")
+		case C.XRecordClientDied:
+			delete(syntheticClients, source)
+		case C.XRecordFromClient:
+			// The sender brackets XTest (including partial attempts). Still
+			// track all modifier transitions so held state stays current.
+			for len(payload) >= 4 {
+				var order binary.ByteOrder = binary.NativeEndian
+				if swapped {
+					if binary.NativeEndian.Uint16([]byte{0, 1}) == 1 {
+						order = binary.LittleEndian
+					} else {
+						order = binary.BigEndian
+					}
+				}
+				words := uint32(order.Uint16(payload[2:]))
+				if words == 0 && len(payload) >= 8 {
+					words = order.Uint32(payload[4:]) // BIG-REQUESTS
+				}
+				if words > uint32(len(payload)/4) {
+					return fmt.Errorf("incomplete RECORD request")
+				}
+				n := int(words) * 4
+				if n < 4 || n > len(payload) {
+					break
+				}
+				if payload[0] == C.XCB_CHANGE_KEYBOARD_MAPPING || payload[0] == C.XCB_SET_MODIFIER_MAPPING ||
+					(payload[0] == xkbOpcode && (payload[1] == C.X_kbSetMap || payload[1] == C.X_kbSetCompatMap || payload[1] == C.X_kbGetKbdByName)) {
+					if err := refresh(); err != nil {
+						return err
+					}
+				} else if n == 8 && payload[0] == C.XCB_NO_OPERATION {
+					switch string(payload[4:8]) {
+					case "CTL[":
+						tracker.cancel()
+						syntheticClients[source] = true
+					case "CTL]":
+						tracker.cancel()
+						delete(syntheticClients, source)
+					}
+				}
+				payload = payload[n:]
+			}
+		case C.XRecordFromServer:
+			for len(payload) >= 32 {
+				p := payload[:32]
+				payload = payload[32:]
+				if source == client {
+					if p[0] == xkbEvent || (p[0] == C.XCB_MAPPING_NOTIFY && p[4] != C.XCB_MAPPING_POINTER) {
+						if err := refresh(); err != nil {
+							return err
+						}
+					} else if p[0] == 1 && len(payload) >= 8 && snapshotPending && binary.NativeEndian.Uint16(p[2:]) == snapshotSequence {
+						var down [32]byte
+						copy(down[:24], p[8:])
+						copy(down[24:], payload[:8])
+						payload = payload[8:]
+						tracker.reset(keymap, down)
+						snapshotPending = false
+						if !active {
+							active = true
+							logo("X11: XRecord started")
+						}
+						if !sendInput(ctx, inbox, xrecordMessage{ready: true}) {
+							return ctx.Err()
+						}
+					} else if p[0] == 1 && len(payload) >= 8 {
+						payload = payload[8:] // superseded QueryKeymap reply
+					}
+				} else if source == 0 && active && !snapshotPending {
+					typ, code := int(p[0]), int(p[1])
+					completed := tracker.event(typ, code, binary.NativeEndian.Uint32(p[4:]), len(syntheticClients) != 0)
+					if interactive && typ >= 2 && typ <= 3 && keymap[code].position != 0 {
+						logo("X11 code:%v position:%v %s", code, keymap[code].position, valueName(int32(3-typ)))
+					}
+					if completed != 0 && !sendInput(ctx, inbox, xrecordMessage{position: completed}) {
+						return ctx.Err()
+					}
+				}
+			}
+		}
 	}
-	return nil
+	return ctx.Err()
 }

@@ -164,7 +164,6 @@ func run(args []string) error {
 		fmt.Println("Commands: install, start, uninstall, stop, console")
 		fmt.Println("install adds missing direct shortcuts for the first two layouts, schedules ctlr at sign-in, and starts ctlr.")
 		fmt.Println("uninstall stops ctlr, removes its scheduled task, and opens Advanced Key Settings without changing bindings.")
-		fmt.Println("When switching from EnRu or c1c2, stop the old switcher and disable its autostart before running ctlr.")
 		fmt.Println("start (or no command) starts ctlr in the background; stop ends it; console runs it in the foreground.")
 	}
 	cmd := exec.Command(exe, "--background")

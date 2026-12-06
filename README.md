@@ -3,22 +3,32 @@
 **Ctrl Left Ctrl Right** selects the first configured input source with a left
 modifier tap and the second with a right modifier tap. Linux and Windows use
 `Ctrl`; macOS defaults to `Command`. A tone confirms that the tap was
-recognized, not that the layout switch succeeded.
+recognized, not that the layout switch succeeded. A tap does not count if
+another modifier is already held or is pressed before the tap key is released.
+Caps Lock already held before a tap, or its enabled lock state, does not block
+the tap. Pressing Caps Lock while the tap key is held cancels the tap.
 
 ## Build
 
 Use Go 1.21.4 or later. On Linux or macOS, build on the target OS with cgo
-enabled: `make linux` or `make darwin`. On Linux, install a C compiler and the
-X11 and Xtst development libraries first (`libx11-dev` and `libxtst-dev` on
-Debian/Ubuntu). On macOS, install Xcode Command Line Tools (`xcode-select --install`).
+enabled: `make linux` or `make darwin`. On Linux, install a C compiler,
+`pkg-config`, the X11 protocol headers, and XCB development files first
+(`x11proto-dev` and `libxcb1-dev` on Debian/Ubuntu). On macOS, install Xcode
+Command Line Tools (`xcode-select --install`).
 `make windows` cross-builds `ctlr.exe` for amd64 and 386 without cgo. The
 Makefile puts executables under `dist/`. With the corresponding build
 prerequisites in place, use `go install ./cmd/ctlr` to install for your own OS.
 
 For ALT Linux p10 (x86-64), run `make ip10` to prepare the Docker build image
 and `make p10` to build `dist/p10/ctlr`. This is a local build, not a GitHub
-Actions release target. The executable requires glibc 2.32 and the `libX11`
-and `libXtst` runtime packages.
+Actions release target. The executable requires glibc 2.32 and the `libxcb`
+runtime package.
+
+The optional `CTLR_TEST_XRECORD=1 go test -run TestXRecordLive ./cmd/ctlr`
+check requires `xdotool`, `xmodmap`, and a disposable X11 display with RECORD
+enabled. It injects input and changes the keymap; do not run it on your desktop.
+Set `CTLR_TEST_XVFB` to an `Xvfb` executable to enable `TestXRecordDisplayLoss`,
+which starts and stops its own disposable display.
 
 ## Run
 
@@ -39,9 +49,6 @@ replacing it. If the file is unavailable, the switcher still starts. Routine
 switching and key tracing are only shown by `ctlr console`. In the background,
 repeated XRecord and layout-switching errors are logged once per category;
 other startup errors are always reported.
-
-When migrating, stop EnRu or c1c2 and disable its old autostart before
-starting `ctlr`. Do not run both switchers at the same time.
 
 ### Linux
 
@@ -72,9 +79,9 @@ Physical keyboard input requires access to the appropriate evdev devices as
 the desktop user. The current evdev library opens devices for reading and
 writing. On Wayland, run `ctlr console` to see which devices cannot be opened
 and whether keyboard or pointer capture is unavailable. Prefer device-specific
-permissions over granting access to the entire `input` group. XRecord also
-accepts events in an X11 session, including
-compatible remote sessions; it is not a native Wayland input backend.
+permissions over granting access to the entire `input` group. On X11, `ctlr`
+prefers XRecord, which also sees input from compatible remote sessions, and
+falls back to evdev if XRecord is unavailable. XRecord is not used on Wayland.
 
 Autostart uses `~/.config/autostart/ctlr.desktop` at graphical sign-in, not at
 system boot before sign-in. It runs the switcher directly so the desktop session
@@ -84,11 +91,43 @@ autostart without launching `ctlr` manually; `install` also starts a background
 instance in the current session. Disable any duplicate KDE autostart entry or
 custom service so only the intended desktop entry starts `ctlr`.
 
-**TODO: Linux as an RDP client.** Detect when the focused window belongs to an
-RDP client such as Remmina or FreeRDP. In that case, forward standalone left
-and right Ctrl taps as `Ctrl+1` and `Ctrl+2` to select the remote layout instead
-of switching the local layout. Keep local switching unchanged outside RDP
-client windows.
+On a local X11 session, a standalone left or right Ctrl tap in a focused
+Remmina connection window also attempts to send `Ctrl+1` or `Ctrl+2`.
+Window detection cannot identify the active protocol in a tabbed window.
+`ctlr` injects X11 key events via XTest; Remmina handles forwarding them over
+RDP. Local layout switching still runs if forwarding is skipped or fails.
+Forwarding is skipped on local Wayland and on TCP or SSH-forwarded X displays.
+
+The remote GNOME session needs the `Ctrl+1` and `Ctrl+2` shortcuts and the
+enabled `ctlr` Shell extension; it does not need a running `ctlr` process for
+these shortcuts. KDE and GNOME can also have those chords registered globally
+on the local X11 session, including through `ctlr install`.
+
+Configure Remmina on the **local client**, not the remote desktop. The following
+labels are from Remmina 1.4.29's English UI:
+
+1. If **Host key** is Right Ctrl (the default), open the main window's menu,
+   select **Preferences → Keyboard**, and click the current binding beside
+   **Host key**. In **Choose a new key**, press a different key, for example
+   `F11`, then close Preferences. This is needed to forward `Right Ctrl+2`;
+   keyboard grabbing alone does not prevent Remmina from consuming its Host key.
+2. Connect to the remote desktop and focus the remote view. Manually press
+   `Left Ctrl+1` and `Right Ctrl+2`. If they change the local layout instead of
+   the remote layout, enable keyboard grabbing: click the keyboard button on
+   the **connection window's toolbar**, with tooltip **Grab all keyboard
+   events**. In fullscreen, reveal the connection toolbar at the top edge.
+   This toggle is also available through **Host key + Grab keyboard**, as
+   configured in **Preferences → Keyboard**. After changing only Host key to
+   `F11`, the default grab shortcut is `F11+Right Ctrl`.
+3. Repeat the manual chord test, then test standalone left and right Ctrl taps.
+   Enable grabbing whenever local desktop shortcuts intercept the chords;
+   leave it off if both chords already reach the remote desktop. Use the same
+   toolbar button or grab shortcut to release the keyboard when local desktop
+   shortcuts are needed again. If neither chord works even with grabbing,
+   check the remote shortcuts and Shell extension rather than the tap detector.
+
+The **Appearance** preference for the **“Grab all keyboard events” status
+colour** only changes the indicator colour; it does not enable grabbing.
 
 ### macOS
 

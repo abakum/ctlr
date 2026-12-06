@@ -10,7 +10,9 @@ build:
 	$(GO) build -o dist/ ./$(COMMAND)
 
 install:
+	ctlr stop
 	$(GO) install ./$(COMMAND)
+	ctlr start
 
 linux darwin:
 	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ ./$(COMMAND)

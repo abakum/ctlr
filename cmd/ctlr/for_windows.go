@@ -32,13 +32,12 @@ var (
 	getMessage          = user32.NewProc("GetMessageW")
 	beep                = windows.NewLazySystemDLL("kernel32.dll").NewProc("Beep")
 
-	ctrlHeld       uint8
-	standaloneCtrl uint32
-	lastCtrl       uint32
-	lastSwitch     time.Time
-	requests       = make(chan switchRequest, 8)
-	tones          = make(chan uintptr, 8)
-	diagnostics    chan string
+	ctrlTaps    ctrlTapTracker
+	lastCtrl    uint32
+	lastSwitch  time.Time
+	requests    = make(chan switchRequest, 8)
+	tones       = make(chan uintptr, 8)
+	diagnostics chan string
 )
 
 type hookEvent struct {
@@ -47,6 +46,64 @@ type hookEvent struct {
 	Flags     uint32
 	_         uint32 // time
 	ExtraInfo uintptr
+}
+
+var tapModifiers = [...]uint32{vkLeftCtrl, vkRightCtrl, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C} // Ctrl, Shift, Alt, Win.
+
+type ctrlTapTracker struct {
+	held      uint8
+	candidate uint32
+}
+
+func newCtrlTapTracker(isDown func(uint32) bool) ctrlTapTracker {
+	var tracker ctrlTapTracker
+	for i, vk := range tapModifiers {
+		if isDown(vk) {
+			tracker.held |= 1 << i
+		}
+	}
+	return tracker
+}
+
+func (t *ctrlTapTracker) key(msg uintptr, event hookEvent) uint32 {
+	if event.Flags&injected != 0 && event.ExtraInfo == inputTag {
+		return 0
+	}
+	var bit uint8
+	for i, vk := range tapModifiers {
+		if event.VK == vk {
+			bit = 1 << i
+			break
+		}
+	}
+	switch msg {
+	case wmKeyDown, wmSysKeyDown:
+		if t.held&bit != 0 {
+			return 0 // Modifier autorepeat is not a fresh press.
+		}
+		t.candidate = 0
+		if t.held == 0 && msg == wmKeyDown && (bit == 1 || bit == 2) {
+			t.candidate = event.VK
+		}
+		t.held |= bit
+	case wmKeyUp, wmSysKeyUp:
+		t.held &^= bit
+		if t.candidate == event.VK && t.candidate != 0 {
+			t.candidate = 0
+			if msg == wmKeyUp {
+				return event.VK
+			}
+		}
+	}
+	return 0
+}
+
+func (t *ctrlTapTracker) mouse(msg uintptr) bool {
+	if t.candidate == 0 || !mouseCancelsCtrlTap(msg) {
+		return false
+	}
+	t.candidate = 0
+	return true
 }
 
 // Win32 MSG storage for GetMessageW; only its return value is used.
@@ -73,8 +130,7 @@ func traceHook(message string) {
 }
 
 func mouseHook(code int32, wParam, lParam uintptr) uintptr {
-	if code == 0 && standaloneCtrl != 0 && mouseCancelsCtrlTap(wParam) {
-		standaloneCtrl = 0
+	if code == 0 && ctrlTaps.mouse(wParam) {
 		traceHook("Skipped: mouse button or scroll canceled the Ctrl tap.")
 	}
 	result, _, _ := callNextHookEx.Call(0, uintptr(code), wParam, lParam)
@@ -102,77 +158,52 @@ func keyboardHook(code int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		return result
 	}
 
-	var bit uint8
-	switch event.VK {
-	case vkLeftCtrl:
-		bit = 1
-	case vkRightCtrl:
-		bit = 2
-	}
-	repeat := bit != 0 && ctrlHeld&bit != 0 && (wParam == wmKeyDown || wParam == wmSysKeyDown)
-	if diagnostics != nil && !repeat && (bit != 0 || event.VK == vkControl) {
+	before := ctrlTaps
+	tap := ctrlTaps.key(wParam, *event)
+	isCtrl := event.VK == vkLeftCtrl || event.VK == vkRightCtrl
+	if diagnostics != nil && (isCtrl && (before != ctrlTaps || wParam == wmKeyUp || wParam == wmSysKeyUp) || event.VK == vkControl) {
 		traceHook(fmt.Sprintf("Ctrl hook: msg=0x%04X vk=0x%02X scan=0x%02X flags=0x%02X held=0x%X candidate=0x%02X.",
-			wParam, event.VK, event.ScanCode, event.Flags, ctrlHeld, standaloneCtrl))
+			wParam, event.VK, event.ScanCode, event.Flags, before.held, before.candidate))
 	}
-	switch wParam {
-	case wmKeyDown, wmSysKeyDown:
-		if bit == 0 {
-			if standaloneCtrl != 0 {
-				traceHook("Skipped: another key down canceled the Ctrl tap.")
-			}
-			standaloneCtrl = 0
-		} else if !repeat {
-			standaloneCtrl = 0
-			if ctrlHeld == 0 && wParam == wmKeyDown {
-				standaloneCtrl = event.VK
-			}
-			ctrlHeld |= bit
-		}
-	case wmKeyUp, wmSysKeyUp:
-		if bit == 0 {
-			return result
-		}
-		ctrlHeld &^= bit
-		standalone := standaloneCtrl == event.VK
-		standaloneCtrl = 0
-		if wParam == wmSysKeyUp {
+	if tap == 0 {
+		switch {
+		case isCtrl && wParam == wmSysKeyUp:
 			traceHook("Skipped: Ctrl was released as a system key (WM_SYSKEYUP).")
-		} else if !standalone {
+		case isCtrl && wParam == wmKeyUp:
 			traceHook("Skipped: Ctrl release was not recognized as a standalone tap.")
+		case before.candidate != 0 && ctrlTaps.candidate == 0:
+			traceHook("Skipped: another key down canceled the Ctrl tap.")
 		}
-		if standalone && wParam == wmKeyUp {
-			if bit == 1 {
-				traceHook("Recognized standalone left Ctrl tap.")
-			} else {
-				traceHook("Recognized standalone right Ctrl tap.")
-			}
-			now := time.Now()
-			if lastCtrl == event.VK && now.Sub(lastSwitch) < debounce {
-				traceHook("Skipped: repeated Ctrl tap within the debounce interval.")
-				return result
-			}
-			foreground := CaptureForeground()
-			index, freq := 0, uintptr(1046)
-			if bit == 2 {
-				index, freq = 1, 523
-			}
-			lastCtrl, lastSwitch = event.VK, now
-			// Play complete tones in order without blocking input.
-			select {
-			case tones <- freq:
-			default:
-				traceHook("Skipped sound: tap audio queue is full.")
-			}
-			if foreground.Window != 0 {
-				select {
-				case requests <- switchRequest{foreground: foreground, index: index}:
-				default:
-					traceHook("Skipped: switch request queue is full.")
-				}
-			} else {
-				traceHook("Skipped: no foreground window at Ctrl release.")
-			}
+		return result
+	}
+	index, freq := 0, uintptr(1046)
+	if tap == vkLeftCtrl {
+		traceHook("Recognized standalone left Ctrl tap.")
+	} else {
+		traceHook("Recognized standalone right Ctrl tap.")
+		index, freq = 1, 523
+	}
+	now := time.Now()
+	if lastCtrl == tap && now.Sub(lastSwitch) < debounce {
+		traceHook("Skipped: repeated Ctrl tap within the debounce interval.")
+		return result
+	}
+	foreground := CaptureForeground()
+	lastCtrl, lastSwitch = tap, now
+	// Play complete tones in order without blocking input.
+	select {
+	case tones <- freq:
+	default:
+		traceHook("Skipped sound: tap audio queue is full.")
+	}
+	if foreground.Window != 0 {
+		select {
+		case requests <- switchRequest{foreground: foreground, index: index}:
+		default:
+			traceHook("Skipped: switch request queue is full.")
 		}
+	} else {
+		traceHook("Skipped: no foreground window at Ctrl release.")
 	}
 	return result
 }
@@ -195,6 +226,11 @@ func runSwitcher(console bool) error {
 	}
 	validateProfile := ProfileValidator([2]string{tips[0], tips[1]})
 	switcher := NewSwitcher([2]uintptr{layouts[0], layouts[1]}, inputTag, validateProfile, logf)
+	// Sample once before installing the hook; async state lags transitions in the callback.
+	ctrlTaps = newCtrlTapTracker(func(vk uint32) bool {
+		state, _, _ := getAsyncKeyState.Call(uintptr(vk))
+		return state&0x8000 != 0
+	})
 	hook, _, err := setWindowsHookEx.Call(whKeyboardLL, windows.NewCallback(keyboardHook), 0, 0)
 	if hook == 0 {
 		return fmt.Errorf("SetWindowsHookEx WH_KEYBOARD_LL: %w", err)

@@ -1,6 +1,6 @@
 FROM alt:p10
 
 RUN apt-get update \
-    && apt-get install -y gcc golang libX11-devel libXtst-devel ca-certificates \
+    && apt-get install -y gcc golang pkg-config xorg-proto-devel libxcb-devel ca-certificates \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*

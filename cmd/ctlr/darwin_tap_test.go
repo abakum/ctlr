@@ -4,6 +4,86 @@ package main
 
 import "testing"
 
+// Raw Quartz/IOKit flags, including the device-dependent low bits.
+const (
+	darwinTestLeftCtrl     = 0x40001
+	darwinTestRightCtrl    = 0x42000
+	darwinTestLeftCommand  = 0x100008
+	darwinTestRightCommand = 0x100010
+	darwinTestCapsLock     = 0x10000
+	darwinTestNumericPad   = 0x200000
+)
+
+type darwinTestTransition struct {
+	key   uint32
+	flags uint64
+}
+
+func TestDarwinModifierDecoder(t *testing.T) {
+	press := darwinTestTransition{leftCtrlCode, darwinTestLeftCtrl}
+	release := darwinTestTransition{leftCtrlCode, 0}
+	both := uint64(darwinTestLeftCtrl | darwinTestRightCtrl)
+	for _, tt := range []struct {
+		name   string
+		events []darwinTestTransition
+	}{
+		{"opposite side held before listening", []darwinTestTransition{{leftCtrlCode, both}, {rightCtrlCode, darwinTestLeftCtrl}, release}},
+		{"left released first", []darwinTestTransition{press, {rightCtrlCode, both}, {leftCtrlCode, darwinTestRightCtrl}, {rightCtrlCode, 0}}},
+		{"right released first", []darwinTestTransition{press, {rightCtrlCode, both}, {rightCtrlCode, darwinTestLeftCtrl}, release}},
+		{"command held before listening", []darwinTestTransition{{leftCtrlCode, darwinTestLeftCtrl | darwinTestRightCommand}, {rightCommandCode, darwinTestLeftCtrl}, release}},
+		{"modifier visible only at release", []darwinTestTransition{press, {leftCtrlCode, darwinTestLeftCommand}, {leftCommandCode, 0}}},
+		{"duplicate press", []darwinTestTransition{press, press, release}},
+		{"release without press", []darwinTestTransition{release}},
+		{"contradictory aggregate does not rearm", []darwinTestTransition{press, {leftCtrlCode, 0x40000}, press, release}},
+		{"side without aggregate does not rearm", []darwinTestTransition{{leftCtrlCode, 1}, press, release}},
+		{"contradiction preserves other side tracking", []darwinTestTransition{press, {rightCtrlCode, 0x40000}, {rightCtrlCode, darwinTestLeftCtrl}, press, release}},
+		{"lock key transition cancels", []darwinTestTransition{press, {57, darwinTestLeftCtrl | darwinTestCapsLock}, {leftCtrlCode, darwinTestCapsLock}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var decoder darwinEventTap
+			var tap darwinTap
+			for i, ev := range tt.events {
+				if got := tap.handle(decoder.modifierEvent(ev.key, ev.flags)); got != 0 {
+					t.Fatalf("event %d completed unexpected tap %d", i, got)
+				}
+			}
+			if got := tap.handle(decoder.modifierEvent(press.key, press.flags)); got != 0 {
+				t.Fatalf("press completed tap %d", got)
+			}
+			if got := tap.handle(decoder.modifierEvent(release.key, release.flags)); got != leftCtrlCode {
+				t.Fatalf("clean tap after cancellation = %d, want %d", got, leftCtrlCode)
+			}
+		})
+	}
+}
+
+func TestDarwinModifierDecoderFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		flags uint64
+		block bool
+	}{
+		{"shift", 0x20000, true},
+		{"option", 0x80000, true},
+		{"fn", 0x800000, true},
+		{"shift side only", 0x2, true},
+		{"option side only", 0x40, true},
+		{"lock and numeric pad", darwinTestCapsLock | darwinTestNumericPad, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var decoder darwinEventTap
+			press := decoder.modifierEvent(rightCommandCode, darwinTestRightCommand|tt.flags)
+			if press.cancel || !press.pressed || (press.modifiers != 0) != tt.block {
+				t.Fatalf("decoded press = %+v, want blocked=%v", press, tt.block)
+			}
+			release := decoder.modifierEvent(rightCommandCode, tt.flags)
+			if release.pressed || release.cancel != tt.block {
+				t.Fatalf("decoded release = %+v, want canceled=%v", release, tt.block)
+			}
+		})
+	}
+}
+
 func TestDarwinStandaloneTap(t *testing.T) {
 	press := darwinKeyEvent{keycode: rightCommandCode, pressed: true}
 	release := darwinKeyEvent{keycode: rightCommandCode}

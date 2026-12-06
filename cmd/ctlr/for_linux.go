@@ -159,10 +159,15 @@ func getKeyCode(keysym string) (uint16, error) {
 	return 0, fmt.Errorf("keycode for KEY_%s not found", keysym)
 }
 
-// message pairs a device with its events for delivery over a channel.
+// message carries an evdev transition or device state change.
 type message struct {
 	Device *evdev.InputDevice
-	Events []evdev.InputEvent
+	event  evdev.InputEvent
+	added  bool
+	reset  bool
+	held   map[uint16]bool
+	lost   bool
+	ready  bool
 }
 
 func isKeyboard(device *evdev.InputDevice) bool {
@@ -212,12 +217,14 @@ type inotifyEv struct {
 
 // watchDevices scans for keyboards and pointing devices, then uses inotify to track devices
 // being connected or disconnected without polling.
-func watchDevices(ctx context.Context, inbox chan message) {
+func watchDevices(ctx context.Context, inbox chan message, left, right uint16) {
 	devices := make(map[string]*evdev.InputDevice)
-	deviceLost := make(chan string, 8)
+	deviceLost := make(chan *evdev.InputDevice, 8)
+	var initial []*evdev.InputDevice
+	scanning := true
 	addDevice := func(path string, device *evdev.InputDevice) {
 		keyboard := isKeyboard(device)
-		if devices[path] != nil || (!keyboard && !isPointer(device)) {
+		if devices[path] != nil || (!keyboard && !isPointer(device) && len(device.Capabilities["EV_KEY"]) == 0) {
 			device.File.Close()
 			return
 		}
@@ -227,8 +234,26 @@ func watchDevices(ctx context.Context, inbox chan message) {
 		}
 		logo("%s: %s (%s)", kind, device.Name, path)
 		devices[path] = device
-		go listenEvents(ctx, path, device, keyboard, inbox, deviceLost)
+		if !sendInput(ctx, inbox, message{Device: device, added: true}) {
+			device.File.Close()
+			return
+		}
+		if scanning {
+			initial = append(initial, device)
+		} else {
+			go listenEvents(ctx, device, inbox, deviceLost, left, right)
+		}
 	}
+
+	// Subscribe before scanning so hotplug during the initial scan is not lost.
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err == nil {
+		_, err = unix.InotifyAddWatch(fd, "/dev/input", unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_TO|unix.IN_MOVED_FROM)
+		if err != nil {
+			unix.Close(fd)
+		}
+	}
+	watchErr := err
 
 	paths, err := evdev.ListInputDevicePaths("/dev/input/event*")
 	if err != nil {
@@ -264,53 +289,66 @@ func watchDevices(ctx context.Context, inbox chan message) {
 		loge("evdev: no accessible keyboard; XRecord may still capture X11 input")
 	}
 
-	// Use inotify to watch for devices being added or removed.
-	fd, err := unix.InotifyInit()
-	if err != nil {
-		loge("evdev: inotify: %v", err)
+	scanning = false
+	for _, device := range initial {
+		go listenEvents(ctx, device, inbox, deviceLost, left, right)
+	}
+	if !sendInput(ctx, inbox, message{ready: true}) {
+		if watchErr == nil {
+			unix.Close(fd)
+		}
 		return
 	}
-	defer unix.Close(fd)
-
-	_, err = unix.InotifyAddWatch(fd, "/dev/input",
-		unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_TO)
-	if err != nil {
-		loge("evdev: inotify: %v", err)
-		return
+	if watchErr != nil {
+		loge("evdev: inotify: %v", watchErr)
 	}
 
 	// Read inotify events in a separate goroutine so the watcher can continue.
-	inotifyCh := make(chan inotifyEv, 16)
-	go func() {
-		defer close(inotifyCh)
-		buf := make([]byte, unix.SizeofInotifyEvent+4096)
-		for {
-			n, err := unix.Read(fd, buf)
-			if err != nil {
-				return // The descriptor was closed.
-			}
-			var offset uint32
-			for offset < uint32(n) {
-				event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[offset]))
-				nameLen := event.Len
-				if nameLen > 0 {
-					name := string(buf[offset+unix.SizeofInotifyEvent : offset+unix.SizeofInotifyEvent+nameLen])
-					name = strings.TrimRight(name, "\x00")
-					inotifyCh <- inotifyEv{name: name, mask: event.Mask}
+	var inotifyCh chan inotifyEv
+	if watchErr == nil {
+		inotifyCh = make(chan inotifyEv, 16)
+		go func() {
+			defer close(inotifyCh)
+			defer unix.Close(fd)
+			buf := make([]byte, unix.SizeofInotifyEvent+4096)
+			for pollInput(ctx, fd) == nil {
+				n, err := unix.Read(fd, buf)
+				if err == unix.EAGAIN || err == unix.EINTR {
+					continue
 				}
-				offset += unix.SizeofInotifyEvent + nameLen
+				if err != nil {
+					return // The descriptor was closed.
+				}
+				var offset uint32
+				for offset < uint32(n) {
+					event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[offset]))
+					nameLen := event.Len
+					name := strings.TrimRight(string(buf[offset+unix.SizeofInotifyEvent:offset+unix.SizeofInotifyEvent+nameLen]), "\x00")
+					if !sendInput(ctx, inotifyCh, inotifyEv{name: name, mask: event.Mask}) {
+						return
+					}
+					offset += unix.SizeofInotifyEvent + nameLen
+				}
 			}
-		}
-	}()
+		}()
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return // Closing the descriptor on return lets the reader exit.
-		case name := <-deviceLost:
-			delete(devices, name)
+			return
+		case device := <-deviceLost:
+			if devices[device.Fn] == device {
+				delete(devices, device.Fn)
+			}
 		case ie, ok := <-inotifyCh:
 			if !ok {
+				inotifyCh = nil
+				continue
+			}
+			if ie.mask&unix.IN_Q_OVERFLOW != 0 {
+				// Lost hotplug events make the aggregate state untrustworthy.
+				sendInput(ctx, inbox, message{})
 				return
 			}
 			if !strings.HasPrefix(ie.name, "event") {
@@ -325,48 +363,89 @@ func watchDevices(ctx context.Context, inbox chan message) {
 					continue
 				}
 				addDevice(devicePath, device)
-			case ie.mask&unix.IN_DELETE != 0:
-				delete(devices, devicePath)
+			case ie.mask&(unix.IN_DELETE|unix.IN_MOVED_FROM) != 0:
+				if device := devices[devicePath]; device != nil {
+					delete(devices, devicePath)
+					if !sendInput(ctx, inbox, message{Device: device, lost: true}) {
+						return
+					}
+				}
 			}
 		}
 	}
 }
 
-func listenEvents(ctx context.Context, name string, device *evdev.InputDevice, keyboard bool, replyTo chan message, deviceLost chan string) {
-	// Close the device file on cancellation so Read returns an error.
-	go func() {
-		<-ctx.Done()
-		device.File.Close()
-	}()
+func sendInput[T any](ctx context.Context, inbox chan<- T, msg T) bool {
+	select {
+	case inbox <- msg:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
 
-	for {
+func pollInput(ctx context.Context, fd int) error {
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	for ctx.Err() == nil {
+		n, err := unix.Poll(fds, 250)
+		if err == unix.EINTR {
+			continue
+		}
+		if n > 0 || err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func listenEvents(ctx context.Context, device *evdev.InputDevice, replyTo chan message, deviceLost chan *evdev.InputDevice, left, right uint16) {
+	defer device.File.Close()
+	defer func() {
+		if ctx.Err() == nil {
+			logo("Input device %s disconnected", device.Name)
+			sendInput(ctx, replyTo, message{Device: device, lost: true})
+			sendInput(ctx, deviceLost, device)
+		}
+	}()
+	fd := int(device.File.Fd())
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return
+	}
+
+	snapshot := func() bool {
+		return sendInput(ctx, replyTo, message{Device: device, reset: true, held: evdevHeld(device, left, right)})
+	}
+	if !snapshot() {
+		return
+	}
+	dropped := false
+	for pollInput(ctx, fd) == nil {
 		events, err := device.Read()
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+			continue
+		}
 		if err != nil || len(events) == 0 {
-			select {
-			case <-ctx.Done():
-				// Normal shutdown.
-			default:
-				logo("Input device %s disconnected", device.Name)
-				deviceLost <- name
-			}
 			return
 		}
-		if !keyboard {
-			pointerEvents := events[:0]
-			for _, ev := range events {
-				if cancelsCtrlTap(ev) {
-					pointerEvents = append(pointerEvents, ev)
+		for _, ev := range events {
+			if ev.Type == evdev.EV_SYN && ev.Code == evdev.SYN_DROPPED {
+				dropped = true
+				if !sendInput(ctx, replyTo, message{Device: device, reset: true}) {
+					return
+				}
+			} else if dropped && ev.Type == evdev.EV_SYN && ev.Code == evdev.SYN_REPORT {
+				dropped = false
+				// EVIOCGKEY flushes queued EV_KEY events. Drop the rest of this
+				// already-read batch as well, rather than replay it over the snapshot.
+				if !snapshot() {
+					return
+				}
+				break
+			} else if !dropped && (ev.Type == evdev.EV_KEY || cancelsCtrlTap(ev)) {
+				if !sendInput(ctx, replyTo, message{Device: device, event: ev}) {
+					return
 				}
 			}
-			if len(pointerEvents) == 0 {
-				continue
-			}
-			events = pointerEvents
-		}
-		select {
-		case replyTo <- message{Device: device, Events: events}:
-		case <-ctx.Done():
-			return
 		}
 	}
 }
@@ -391,95 +470,105 @@ func valueName(v int32) string {
 	}
 }
 
-// trackCtrlTap returns the pending and completed positions, using 0 for neither.
-func trackCtrlTap(pending int, ev evdev.InputEvent, leftCode, rightCode uint16) (int, int) {
-	if cancelsCtrlTap(ev) {
-		return 0, 0
-	}
-	if ev.Type != evdev.EV_KEY || isPointerButton(ev.Code) {
-		return pending, 0
-	}
-	position := 0
-	if ev.Code == leftCode {
-		position = 1
-	} else if ev.Code == rightCode {
-		position = 2
-	}
-	switch ev.Value {
-	case 1:
-		return position, 0
-	case 0:
-		if pending == position {
-			return 0, position
-		}
-		return 0, 0
-	default:
-		return pending, 0
-	}
-}
-
 func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactive bool) {
-	inbox := make(chan message, 8)
-
-	go watchDevices(ctx, inbox)
-	go listenX11Record(ctx, inbox, interactive)
+	var inbox chan message
+	var stopEvdev context.CancelFunc
+	defer func() {
+		if stopEvdev != nil {
+			stopEvdev()
+		}
+	}()
+	var tracker linuxTapTracker
+	evdevReady := false
+	startEvdev := func() {
+		if inbox != nil {
+			return
+		}
+		var evdevCtx context.Context
+		evdevCtx, stopEvdev = context.WithCancel(ctx)
+		inbox = make(chan message, 32)
+		tracker = linuxTapTracker{}
+		evdevReady = false
+		go watchDevices(evdevCtx, inbox, leftCode, rightCode)
+	}
+	var x11 chan xrecordMessage
+	if !isWaylandSession() && os.Getenv("DISPLAY") != "" {
+		x11 = make(chan xrecordMessage)
+		go listenX11Record(ctx, x11, interactive)
+	} else {
+		startEvdev()
+	}
 	logSwitchError := retryLog(interactive)
 
-	var useGroup int
-	var prevKey evdev.InputEvent
-	var prevKeyTime time.Time
-
 	for {
-		var msg message
+		completed := 0
 		select {
 		case <-ctx.Done():
 			return
-		case msg = <-inbox:
+		case msg := <-x11:
+			if msg.takeover != nil {
+				if stopEvdev != nil {
+					stopEvdev()
+					stopEvdev = nil
+				}
+				inbox = nil
+				close(msg.takeover)
+			} else if msg.lost {
+				startEvdev()
+			} else if !msg.ready {
+				completed = msg.position
+			}
+		case msg := <-inbox:
+			switch {
+			case msg.ready:
+				evdevReady = true
+				tracker.position = 0
+			case msg.Device == nil:
+				stopEvdev()
+				inbox = nil
+				startEvdev()
+			case msg.lost:
+				if _, exists := tracker.devices[msg.Device]; exists {
+					delete(tracker.devices, msg.Device)
+					tracker.position = 0
+				}
+			case msg.added:
+				tracker.resetDevice(msg.Device, nil)
+			case msg.reset:
+				if _, exists := tracker.devices[msg.Device]; exists {
+					tracker.resetDevice(msg.Device, msg.held)
+				}
+			default:
+				if _, exists := tracker.devices[msg.Device]; !exists {
+					continue
+				}
+				ev := msg.event
+				position := linuxTapPosition(ev.Code, leftCode, rightCode)
+				if interactive && ev.Type == evdev.EV_KEY && position != 0 {
+					logo("%s code:%v(%s) %s", msg.Device.Name, ev.Code, keyName(ev.Code), valueName(ev.Value))
+				}
+				if !evdevReady {
+					position = 0
+				}
+				completed = tracker.event(msg.Device, ev, evdevModifier(ev.Code, leftCode, rightCode), position)
+			}
 		}
-		for _, ev := range msg.Events {
-			if cancelsCtrlTap(ev) {
-				if interactive && useGroup != 0 {
-					logo("Mouse button or scroll canceled the Ctrl tap")
-				}
-				useGroup, _ = trackCtrlTap(useGroup, ev, leftCode, rightCode)
-				continue
+		switch completed {
+		case 1:
+			playBeep(FreqLeft)
+			forwardRemoteLayout(0)
+			if err := switchLayout(0); err != nil {
+				logSwitchError("Cannot select first input source: %v", err)
+			} else {
+				logo("Selected first input source")
 			}
-			if ev.Type != evdev.EV_KEY || isPointerButton(ev.Code) {
-				continue
-			}
-			// Skip duplicates (same key+state from evdev and X11)
-			now := time.Now()
-			if prevKey.Code == ev.Code && prevKey.Value == ev.Value && now.Sub(prevKeyTime) < debounceMs*time.Millisecond {
-				continue
-			}
-			prevKey = ev
-			prevKeyTime = now
-
-			if interactive && (ev.Code == leftCode || ev.Code == rightCode) {
-				name := "X11"
-				if msg.Device != nil {
-					name = msg.Device.Name
-				}
-				logo("%s type:%v code:%v(%s) %s", name, ev.Type, ev.Code, keyName(ev.Code), valueName(ev.Value))
-			}
-
-			var completed int
-			useGroup, completed = trackCtrlTap(useGroup, ev, leftCode, rightCode)
-			switch completed {
-			case 1:
-				playBeep(FreqLeft)
-				if err := switchLayout(0); err != nil {
-					logSwitchError("Cannot select first input source: %v", err)
-				} else {
-					logo("Selected first input source")
-				}
-			case 2:
-				playBeep(FreqRight)
-				if err := switchLayout(1); err != nil {
-					logSwitchError("Cannot select second input source: %v", err)
-				} else {
-					logo("Selected second input source")
-				}
+		case 2:
+			playBeep(FreqRight)
+			forwardRemoteLayout(1)
+			if err := switchLayout(1); err != nil {
+				logSwitchError("Cannot select second input source: %v", err)
+			} else {
+				logo("Selected second input source")
 			}
 		}
 	}
@@ -575,7 +664,7 @@ func startConsole(ctx context.Context, interactive bool) {
 	}()
 
 	if interactive {
-		fmt.Println("Running in the console (evdev)")
+		fmt.Println("Running in the console")
 		printInputSourceLabels(inputSourceKeyNames(), false)
 		fmt.Println("Press Ctrl+C to stop")
 	}

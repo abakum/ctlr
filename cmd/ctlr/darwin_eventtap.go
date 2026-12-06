@@ -96,8 +96,9 @@ func (state *darwinEventTap) modifierEvent(keycode uint32, flags uint64) darwinK
 		familySides, family = cmdSides, C.kCGEventFlagMaskCommand
 	}
 	if (flags&family != 0) != (flags&familySides != 0) {
-		// Without consistent side bits, a release could actually be a press.
-		state.held = 0
+		// This side may still be down. Require an unambiguous release before
+		// accepting another press, and retain tracking for the other sides.
+		state.held |= side
 		return darwinKeyEvent{cancel: true}
 	}
 	event := darwinKeyEvent{keycode: keycode, pressed: flags&side != 0}

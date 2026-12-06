@@ -79,6 +79,50 @@ func TestConfigureDarwinBindingsWithoutTerminal(t *testing.T) {
 }
 
 func TestCaptureDarwinBindings(t *testing.T) {
+	t.Run("rejects chords decoded from Quartz flags", func(t *testing.T) {
+		listen := func(ctx context.Context, inbox chan<- darwinKeyEvent, ready chan<- struct{}) error {
+			var decoder darwinEventTap
+			close(ready)
+			for _, ev := range []darwinTestTransition{
+				{leftCommandCode, darwinTestLeftCommand | darwinTestRightCommand},
+				{rightCommandCode, darwinTestLeftCommand},
+				{leftCommandCode, 0},
+				{leftCtrlCode, darwinTestLeftCtrl | darwinTestCapsLock},
+				{leftCtrlCode, darwinTestCapsLock},
+				{rightCtrlCode, darwinTestRightCtrl | darwinTestLeftCommand},
+				{leftCommandCode, darwinTestRightCtrl},
+				{rightCtrlCode, 0},
+				{rightCommandCode, darwinTestRightCommand},
+				{rightCommandCode, 0},
+			} {
+				select {
+				case <-ctx.Done():
+					return nil
+				case inbox <- decoder.modifierEvent(ev.key, ev.flags):
+				}
+			}
+			<-ctx.Done()
+			return nil
+		}
+		want := [2]uint32{leftCtrlCode, rightCommandCode}
+		if got, err := captureDarwinBindings(context.Background(), io.Discard, listen, time.Second); got != want || err != nil {
+			t.Fatalf("got %v, %v; want %v", got, err, want)
+		}
+	})
+	t.Run("stream loss rejects buffered bindings", func(t *testing.T) {
+		lost := errors.New("tap disabled")
+		listen := func(_ context.Context, inbox chan<- darwinKeyEvent, ready chan<- struct{}) error {
+			close(ready)
+			inbox <- darwinKeyEvent{keycode: leftCtrlCode, pressed: true}
+			inbox <- darwinKeyEvent{keycode: leftCtrlCode}
+			inbox <- darwinKeyEvent{keycode: rightCtrlCode, pressed: true}
+			inbox <- darwinKeyEvent{keycode: rightCtrlCode}
+			return lost
+		}
+		if _, err := captureDarwinBindings(context.Background(), io.Discard, listen, time.Second); !errors.Is(err, lost) {
+			t.Fatalf("got %v; want stream loss", err)
+		}
+	})
 	t.Run("standalone matching sides", func(t *testing.T) {
 		listen := func(ctx context.Context, inbox chan<- darwinKeyEvent, ready chan<- struct{}) error {
 			close(ready)
