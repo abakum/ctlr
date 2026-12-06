@@ -103,7 +103,9 @@ func printInputSourceLabels(keys [2]string, install bool) {
 		fmt.Printf("%-*s -> %s\n", width, key, labels[i])
 	}
 	if swapCommand != "" {
-		if strings.HasPrefix(swapCommand, "setxkbmap ") {
+		if strings.HasPrefix(swapCommand, "kcmshell") {
+			fmt.Printf("To swap the first two input sources, open KDE Keyboard settings,\nreorder the first two entries in Layouts, then click Apply:\n  %s\n", swapCommand)
+		} else if strings.HasPrefix(swapCommand, "setxkbmap ") {
 			fmt.Printf("To swap the first two input sources for this X11 session, run:\n  %s\n", swapCommand)
 		} else {
 			fmt.Printf("To swap the first two input sources, run:\n  %s\n", swapCommand)

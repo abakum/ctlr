@@ -214,30 +214,59 @@ func TestInputSourceLabelsKDE(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("WAYLAND_SOCKET", "")
 	linuxInputTestCommand(t, "setxkbmap", `
-[ "$*" = '-verbose 4 -query' ] || exit 1
-printf '%s\n' "$TEST_QUERY"
-printf '%s\n' "$TEST_QUERY_WARNING" >&2
+printf 'unexpected XKB query\n' >> "$TEST_COMMAND_LOG"
+exit 1
 `)
-	t.Setenv("TEST_QUERY", "rules: evdev\nmodel: pc104\nlayout: ca,ca,us\nvariant: ,multix\noptions: grp:caps_toggle,grp:switch,compose:menu")
-	if got, hint := inputSourceLabels(false); got != [2]string{"French (Canada)", "alt"} || hint != "" {
-		t.Fatalf("unexpected KDE labels %q or hint %q", got, hint)
+	linuxInputTestCommand(t, "kcmshell5", `
+printf 'unexpected KDE settings launch\n' >> "$TEST_COMMAND_LOG"
+exit 1
+`)
+	for _, install := range []bool{false, true} {
+		if got, hint := inputSourceLabels(install); got != [2]string{"French (Canada)", "alt"} || hint != "kcmshell5 kcm_keyboard" {
+			t.Fatalf("install=%v: unexpected KDE labels %q or hint %q", install, got, hint)
+		}
 	}
-	if _, hint := inputSourceLabels(true); hint != "setxkbmap -rules 'evdev' -model 'pc104' -layout 'ca,ca,us' -variant 'multix' -option '' -option 'grp:caps_toggle,grp:switch,compose:menu'" {
-		t.Fatalf("unexpected KDE install hint %q", hint)
-	}
-	t.Setenv("TEST_QUERY_WARNING", "WARNING: Running setxkbmap against an XWayland server")
-	if _, hint := inputSourceLabels(true); hint != "" {
-		t.Fatalf("unexpected Xwayland hint %q", hint)
-	}
-	t.Setenv("TEST_QUERY_WARNING", "")
 	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
-	if _, hint := inputSourceLabels(true); hint != "" {
+	if got, hint := inputSourceLabels(false); got != [2]string{"French (Canada)", "alt"} || hint != "" {
 		t.Fatalf("unexpected Wayland hint %q", hint)
 	}
+	if log, err := os.ReadFile(os.Getenv("TEST_COMMAND_LOG")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected command execution: %q, %v", log, err)
+	}
+}
+
+func TestKDESwapCommand(t *testing.T) {
+	linuxInputTestCommands(t)
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
 	t.Setenv("WAYLAND_DISPLAY", "")
-	t.Setenv("TEST_QUERY", "layout: us,ca")
-	if _, hint := inputSourceLabels(true); hint != "" {
-		t.Fatalf("unexpected hint for mismatched KDE/XKB layouts: %q", hint)
+	t.Setenv("WAYLAND_SOCKET", "")
+	layouts := []kdeLayoutNames{{ShortName: "ca"}, {ShortName: "ca", DisplayName: "alt"}}
+	if got := kdeSwapCommand(layouts); got != "" {
+		t.Fatalf("hint without KDE settings executable = %q", got)
+	}
+	linuxInputTestCommand(t, "kcmshell5", `exit 1`)
+	linuxInputTestCommand(t, "kcmshell6", `exit 1`)
+	if got := kdeSwapCommand(layouts); got != "kcmshell6 kcm_keyboard" {
+		t.Fatalf("preferred KDE settings command = %q", got)
+	}
+	for _, count := range []int{0, 1} {
+		if got := kdeSwapCommand(layouts[:count]); got != "" {
+			t.Fatalf("hint for %d layouts = %q", count, got)
+		}
+	}
+	for _, env := range []struct{ name, value string }{
+		{"XDG_SESSION_TYPE", "wayland"},
+		{"WAYLAND_DISPLAY", "wayland-0"},
+		{"WAYLAND_SOCKET", "3"},
+		{"DISPLAY", ""},
+	} {
+		t.Run(env.name, func(t *testing.T) {
+			t.Setenv(env.name, env.value)
+			if got := kdeSwapCommand(layouts); got != "" {
+				t.Fatalf("hint with %s=%q = %q", env.name, env.value, got)
+			}
+		})
 	}
 }
 

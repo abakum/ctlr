@@ -164,6 +164,20 @@ func xkbSwapCommand(output string, sources []xkbSource) string {
 	return strings.Join(args, " ")
 }
 
+func kdeSwapCommand(layouts []kdeLayoutNames) string {
+	if len(layouts) < 2 || isWaylandSession() || os.Getenv("DISPLAY") == "" {
+		return ""
+	}
+	// kcm_keyboard owns layout ordering, variants and labels. Open the module
+	// rather than replacing KDE's X11 keymap with a temporary setxkbmap order.
+	for _, shell := range []string{"kcmshell6", "kcmshell5"} {
+		if _, err := exec.LookPath(shell); err == nil {
+			return shell + " kcm_keyboard"
+		}
+	}
+	return ""
+}
+
 func inputSourceLabels(install bool) ([2]string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
@@ -197,15 +211,6 @@ func inputSourceLabels(install bool) ([2]string, string) {
 		err := obj.CallWithContext(busCtx, "org.kde.KeyboardLayouts.getLayoutsList", dbus.FlagNoAutoStart).Store(&layouts)
 		if err == nil {
 			cancelBus()
-			var hint string
-			if install {
-				if output, err := queryXKB(ctx, false); err == nil {
-					if sources, err := parseXKBQuery(output); err == nil && len(sources) >= 2 && len(layouts) >= 2 &&
-						sources[0].layout == layouts[0].ShortName && sources[1].layout == layouts[1].ShortName {
-						hint = xkbSwapCommand(output, sources)
-					}
-				}
-			}
 			return labelsFor(len(layouts), func(i int) string {
 				layout := layouts[i]
 				for _, name := range [...]string{layout.LongName, layout.DisplayName, layout.ShortName} {
@@ -214,7 +219,7 @@ func inputSourceLabels(install bool) ([2]string, string) {
 					}
 				}
 				return ""
-			}), hint
+			}), kdeSwapCommand(layouts)
 		}
 		for _, desktop := range []struct {
 			service string
