@@ -164,41 +164,53 @@ func (x remminaX11) foreground() C.xcb_window_t {
 	return 0
 }
 
-func (x remminaX11) connectionPID(win C.xcb_window_t) uint32 {
+func (x remminaX11) connectionPID(win C.xcb_window_t) (uint32, string) {
 	var pid uint32
 	if x.property(win, x.pid, C.XCB_ATOM_CARDINAL, 32, unsafe.Pointer(&pid), 4) != 4 {
-		return 0
+		return 0, ""
 	}
 	process := processName(pid)
 	if !isRDPClientProcess(process) {
-		return 0
+		return 0, ""
+	}
+	// Only confirmed local remote-client processes get rejection diagnostics.
+	reject := func(format string, args ...any) (uint32, string) {
+		return 0, fmt.Sprintf("Remote layout forwarding skipped: process=%q pid=%d window=0x%x: %s",
+			strings.TrimSpace(process), pid, uint32(win), fmt.Sprintf(format, args...))
 	}
 	var class [128]byte
 	n := x.property(win, C.XCB_ATOM_WM_CLASS, C.XCB_ATOM_STRING, 8, unsafe.Pointer(&class[0]), len(class))
-	if n <= 0 || !isRDPClientWindowClass(process, string(class[:n])) {
-		return 0
+	if n <= 0 {
+		return reject("WM_CLASS missing, unreadable, malformed or oversized (read=%d)", n)
 	}
-	var kind C.xcb_atom_t
-	if x.property(win, x.kind, C.XCB_ATOM_ATOM, 32, unsafe.Pointer(&kind), 4) != 4 || kind != x.normal {
-		return 0
+	if !isRDPClientWindowClass(process, string(class[:n])) {
+		return reject("WM_CLASS=%q is not a supported client class", string(class[:n]))
+	}
+	var kinds [32]uint32
+	n = x.property(win, x.kind, C.XCB_ATOM_ATOM, 32, unsafe.Pointer(&kinds[0]), int(unsafe.Sizeof(kinds)))
+	if n < 0 || n%4 != 0 {
+		return reject("_NET_WM_WINDOW_TYPE unreadable, malformed or oversized (read=%d)", n)
+	}
+	if !isRDPClientWindowType(process, kinds[:n/4], uint32(x.normal)) {
+		return reject("_NET_WM_WINDOW_TYPE=%v rejected (NORMAL atom=%d)", kinds[:n/4], uint32(x.normal))
 	}
 	var transient C.xcb_window_t
-	if x.property(win, C.XCB_ATOM_WM_TRANSIENT_FOR, C.XCB_ATOM_WINDOW, 32, unsafe.Pointer(&transient), 4) != 0 {
-		return 0
+	if n = x.property(win, C.XCB_ATOM_WM_TRANSIENT_FOR, C.XCB_ATOM_WINDOW, 32, unsafe.Pointer(&transient), 4); n != 0 {
+		return reject("WM_TRANSIENT_FOR present or unreadable (read=%d parent=0x%x)", n, uint32(transient))
 	}
 	// KRDC shares its main window with its start page and protocol tabs; these
 	// properties identify the application, not a connected RDP view.
 	if strings.EqualFold(strings.TrimSpace(process), "krdc") {
-		return pid
+		return pid, ""
 	}
 	// Remmina 1.4.29's profile manager uses GTK client-side decorations;
 	// its connection window does not. This is not an RDP tab or liveness marker.
 	var hints [5]uint32
 	n = x.property(win, x.motif, x.motif, 32, unsafe.Pointer(&hints[0]), int(unsafe.Sizeof(hints)))
 	if n < 0 || (n != 0 && (n != int(unsafe.Sizeof(hints)) || hints[0]&2 != 0 && hints[2] == 0)) {
-		return 0
+		return reject("_MOTIF_WM_HINTS rejected as a Remmina manager or malformed window (read=%d hints=%v)", n, hints)
 	}
-	return pid
+	return pid, ""
 }
 
 type remminaChordIO struct {
@@ -242,7 +254,7 @@ func sendRemoteLayoutChord(io remminaChordIO, index int) (err error) {
 	return nil
 }
 
-func forwardRemoteLayout(index int) {
+func forwardRemoteLayout(index int, interactive bool) {
 	display := os.Getenv("DISPLAY")
 	// Do not send XTest across TCP or SSH-forwarded X displays.
 	if (!strings.HasPrefix(display, ":") && !strings.HasPrefix(display, "unix:")) || isWaylandSession() {
@@ -267,18 +279,30 @@ func forwardRemoteLayout(index int) {
 	if win == 0 {
 		return
 	}
-	pid := x.connectionPID(win)
+	pid, rejection := x.connectionPID(win)
 	if pid == 0 {
+		if interactive && rejection != "" {
+			logo("%s", rejection)
+		}
 		return
 	}
+	client := strings.TrimSpace(processName(pid))
+	if interactive {
+		logo("RDP client window detected: process=%s pid=%d window=0x%x", client, pid, uint32(win))
+	}
+	var ctrlCode, digitCode byte
 	io := remminaChordIO{
 		resolve: func(index int) (byte, byte) {
 			var ctrl, digit C.uint8_t
 			C.ctlr_remote_resolve(conn, C.int(index), &ctrl, &digit)
+			ctrlCode, digitCode = byte(ctrl), byte(digit)
 			return byte(ctrl), byte(digit)
 		},
 		prepare: func(ctrl, digit, ownCtrl byte) error {
-			if x.connectionPID(win) != pid {
+			if current, rejection := x.connectionPID(win); current != pid {
+				if interactive && rejection != "" {
+					logo("%s", rejection)
+				}
 				return errors.New("the foreground remote desktop client changed")
 			}
 			if C.ctlr_remote_keys_clear(conn, C.uint8_t(ctrl), C.uint8_t(digit), C.uint8_t(ownCtrl)) == 0 {
@@ -313,5 +337,7 @@ func forwardRemoteLayout(index int) {
 	}
 	if err := sendRemoteLayoutChord(io, index); err != nil {
 		loge("Cannot inject the remote desktop layout shortcut: %v", err)
+	} else if interactive {
+		logo("Sent Ctrl+%d via XTest: process=%s pid=%d window=0x%x Ctrl keycode=%d digit keycode=%d (remote delivery not confirmed)", index+1, client, pid, uint32(win), ctrlCode, digitCode)
 	}
 }

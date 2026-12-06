@@ -556,7 +556,7 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 		switch completed {
 		case 1:
 			playBeep(FreqLeft)
-			forwardRemoteLayout(0)
+			forwardRemoteLayout(0, interactive)
 			if err := switchLayout(0); err != nil {
 				logSwitchError("Cannot select first input source: %v", err)
 			} else {
@@ -564,7 +564,7 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 			}
 		case 2:
 			playBeep(FreqRight)
-			forwardRemoteLayout(1)
+			forwardRemoteLayout(1, interactive)
 			if err := switchLayout(1); err != nil {
 				logSwitchError("Cannot select second input source: %v", err)
 			} else {
