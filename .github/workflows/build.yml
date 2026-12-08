@@ -267,5 +267,5 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" "${archives[@]}" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ctlr $TAG" --generate-notes \
-            --notes-file "$GITHUB_WORKSPACE/RELEASE.md"
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ctlr $TAG" \
+            --notes "[Installation instructions (RELEASE.md)]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/RELEASE.md)"

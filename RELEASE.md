@@ -1,3 +1,20 @@
+## Install With Go
+
+Use Go 1.21.4 or later. On Linux and macOS, enable cgo and install the
+platform build prerequisites: a C compiler, `pkg-config`, X11 protocol headers,
+and XCB development files on Linux, or Xcode Command Line Tools on macOS.
+
+```sh
+go install github.com/abakum/ctlr/cmd/ctlr@latest
+ctlr install
+```
+
+Run `ctlr install` under your desktop account to start the switcher and set up
+autostart. If `ctlr` is not on your PATH, run it from `GOBIN` or, if unset,
+from the `bin` directory under `GOPATH`. Follow the keyboard and permission
+instructions for your platform below, using the Go-installed executable in
+place of the archive paths.
+
 ## Install Without Go
 
 Go and a compiler are not needed to run a downloaded release. Open
@@ -10,20 +27,35 @@ Choose your instructions: [Windows](#windows-installation),
 
 ### Homebrew Installation
 
-On macOS, or x86-64 Linux with Homebrew already installed, you can use the
+If you already have Homebrew, use the
 [Homebrew tap](https://github.com/abakum/homebrew-tap) instead of downloading
-an archive. Open Terminal and run:
+an archive. To install the prebuilt executable on macOS or x86-64 Linux, run:
 
 ```sh
 brew install abakum/tap/ctlr
 ctlr install
 ```
 
+Alternatively, build from source on macOS or Linux using `go-ctlr`. Homebrew
+installs Go as a build dependency, so you do not need to install it separately.
+
+```sh
+brew install abakum/tap/go-ctlr
+ctlr install
+```
+
+If Homebrew installed Go only for this build, you can remove it afterward with
+`brew uninstall go` if nothing else needs it. Building or upgrading `go-ctlr`
+from source will install Go again if needed.
+
+Install only one formula: both provide the `ctlr` executable. To switch
+formulas, follow the removal instructions below before installing the other one.
+
 Follow the same platform-specific keyboard and permission instructions below;
 Homebrew installs the executable but does not grant input access or configure
 autostart automatically. Do not also copy an archive version into another
 folder or use `brew services`. The tap may lag the latest GitHub release.
-The current Linux formula requires x86-64 and glibc 2.34 or newer.
+The prebuilt Linux executable requires x86-64 and glibc 2.34 or newer.
 
 To update a Homebrew installation and refresh autostart:
 
@@ -40,8 +72,11 @@ ctlr uninstall
 brew uninstall ctlr
 ```
 
+If you installed `go-ctlr`, use `brew upgrade abakum/tap/go-ctlr` and
+`brew uninstall go-ctlr` in place of the corresponding `brew` commands above.
+
 For Homebrew installations, use `ctlr` in place of the full executable paths
-in the manual instructions. Go is not required for either installation method.
+in the manual instructions.
 
 Keep the extracted executable in a permanent folder before running `install`:
 autostart records its location. Do not run it from inside an archive or leave
