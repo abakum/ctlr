@@ -94,23 +94,30 @@ desktop account and run:
 ```powershell
 scoop bucket add abakum https://github.com/abakum/homebrew-tap
 scoop install abakum/ctlr
-ctlr install
 ```
 
 Skip `scoop bucket add` if the `abakum` bucket is already configured. Scoop
-selects the 64-bit or 32-bit x86 release archive. `ctlr install` starts the
-switcher and configures autostart. Set up and test your keyboard languages as
-described in the manual instructions below; use `ctlr` instead of the full path.
+selects the 64-bit or 32-bit x86 release archive. With the current bucket
+manifest, a per-user installation configures autostart and starts the switcher.
+For a global installation or a manifest without hooks, run `ctlr install`
+manually. If Scoop warns that autostart setup failed, run `ctlr install` under
+the same desktop account, from an elevated terminal if needed. Set up and test
+your keyboard languages as described in the manual instructions below.
 
 To update and refresh autostart:
 
 ```powershell
 ctlr stop
 scoop update ctlr
-ctlr install
 ```
 
-To remove `ctlr`, run `ctlr uninstall` before `scoop uninstall ctlr`.
+Scoop skips the update if it detects the running switcher, before it runs any
+package hooks. The per-user install hook refreshes autostart after the update;
+without hooks, run `ctlr install` again to refresh the task.
+
+Use `scoop uninstall ctlr` to remove the package. The per-user uninstall hook
+stops the switcher and removes its sign-in task. For a global installation or
+an installed manifest without hooks, run `ctlr uninstall` first.
 
 For automation, `ctlr install --non-interactive` and
 `ctlr uninstall --non-interactive` skip the keyboard settings dialog and the
