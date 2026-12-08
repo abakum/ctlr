@@ -18,6 +18,7 @@ import (
 )
 
 const description = "ctlr Keyboard Layout Switcher"
+const nonInteractiveFlag = "--non-interactive"
 
 func main() {
 	args := os.Args[1:]
@@ -28,15 +29,18 @@ func main() {
 	if len(args) == 0 || args[0] != "--background" {
 		defer beginRun(args)()
 	}
-	err := run(args)
+	command, nonInteractive, err := parseWindowsCommand(args)
+	if err == nil {
+		err = run(command, nonInteractive)
+	}
 	if err != nil {
 		loge("%v", err)
 		var settingsErr hotkeySettingsError
-		if errors.As(err, &settingsErr) {
+		if !nonInteractive && errors.As(err, &settingsErr) {
 			printManualSetup()
 		}
 	}
-	if len(args) == 0 || (args[0] != "console" && args[0] != "--background" && args[0] != "--startup") {
+	if !nonInteractive && command != "console" && command != "--background" && command != "--startup" {
 		pauseConsole()
 	}
 	if err != nil {
@@ -70,11 +74,23 @@ func pauseConsole() {
 	fmt.Println()
 }
 
-func run(args []string) error {
-	var command string
-	if len(args) > 0 {
-		command = args[0]
+func parseWindowsCommand(args []string) (command string, nonInteractive bool, err error) {
+	if len(args) == 0 {
+		return "", false, nil
 	}
+	command = args[0]
+	for _, arg := range args {
+		if arg == nonInteractiveFlag {
+			if (command != "install" && command != "uninstall") || len(args) != 2 {
+				return command, true, fmt.Errorf("use %s only as: ctlr install %s or ctlr uninstall %s", nonInteractiveFlag, nonInteractiveFlag, nonInteractiveFlag)
+			}
+			return command, true, nil
+		}
+	}
+	return command, false, nil
+}
+
+func run(command string, nonInteractive bool) error {
 	if command == "--background" {
 		return runSwitcher(false)
 	}
@@ -98,7 +114,11 @@ func run(args []string) error {
 		return err
 	}
 	if command == "uninstall" {
-		err, dialogErr := RemoveSwitcher(stop, func() error { return configureAutostart(exe, false) }, OpenHotkeySettings)
+		open := OpenHotkeySettings
+		if nonInteractive {
+			open = func() error { return nil }
+		}
+		err, dialogErr := RemoveSwitcher(stop, func() error { return configureAutostart(exe, false) }, open)
 		fmt.Println("System keyboard shortcuts were left unchanged.")
 		if err != nil {
 			return fmt.Errorf("cannot complete ctlr removal: %w", err)
@@ -145,6 +165,9 @@ func run(args []string) error {
 			}
 		}
 		if err := configureAutostart(exe, true); err != nil {
+			if nonInteractive {
+				return fmt.Errorf("Task Scheduler setup failed: %w", err)
+			}
 			loge("Task Scheduler setup failed; continuing with background launch: %v", err)
 		}
 	}
@@ -173,7 +196,7 @@ func run(args []string) error {
 	}
 	defer cmd.Process.Release()
 	fmt.Println("Started in the background.")
-	if command == "install" {
+	if command == "install" && !nonInteractive {
 		if err := OpenHotkeySettings(); err != nil {
 			loge("Cannot open Advanced Key Settings: %v", err)
 			fmt.Println("Open manually: " + HotkeySettingsCommand)
@@ -188,8 +211,9 @@ func stopTask(name string) error {
 		return fmt.Errorf("cannot list processes: %w", err)
 	}
 	found := false
+	self, parent := os.Getpid(), os.Getppid()
 	for _, p := range processes {
-		if p == nil || p.Pid() == os.Getpid() || !strings.EqualFold(p.Executable(), name) {
+		if p == nil || !isOtherInstance(p.Pid(), self, parent, p.Executable(), name) {
 			continue
 		}
 		proc, err := os.FindProcess(p.Pid())
@@ -208,6 +232,13 @@ func stopTask(name string) error {
 		fmt.Println("No other ctlr instance is running.")
 	}
 	return nil
+}
+
+func isOtherInstance(pid, self, parent int, executable, name string) bool {
+	if pid == self || pid == parent {
+		return false
+	}
+	return strings.EqualFold(executable, name)
 }
 
 func printManualSetup() {

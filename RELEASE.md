@@ -112,6 +112,11 @@ ctlr install
 
 To remove `ctlr`, run `ctlr uninstall` before `scoop uninstall ctlr`.
 
+For automation, `ctlr install --non-interactive` and
+`ctlr uninstall --non-interactive` skip the keyboard settings dialog and the
+keypress prompt. They return an error if the sign-in task cannot be configured
+or removed. Run them under the desktop account that will use `ctlr`.
+
 #### Install From a ZIP Archive
 
 1. Open **Settings > System > About** and check **System type**. Choose the
