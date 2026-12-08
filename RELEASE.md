@@ -86,6 +86,34 @@ is not necessary. Run them under your own desktop account.
 
 ### Windows Installation
 
+#### Install With Scoop
+
+If you already have [Scoop](https://scoop.sh/), open PowerShell under your
+desktop account and run:
+
+```powershell
+scoop bucket add abakum https://github.com/abakum/homebrew-tap
+scoop install abakum/ctlr
+ctlr install
+```
+
+Skip `scoop bucket add` if the `abakum` bucket is already configured. Scoop
+selects the 64-bit or 32-bit x86 release archive. `ctlr install` starts the
+switcher and configures autostart. Set up and test your keyboard languages as
+described in the manual instructions below; use `ctlr` instead of the full path.
+
+To update and refresh autostart:
+
+```powershell
+ctlr stop
+scoop update ctlr
+ctlr install
+```
+
+To remove `ctlr`, run `ctlr uninstall` before `scoop uninstall ctlr`.
+
+#### Install From a ZIP Archive
+
 1. Open **Settings > System > About** and check **System type**. Choose the
    `windows-amd64.zip` asset for 64-bit Windows or `windows-386.zip` for 32-bit
    Windows. These builds target x86 PCs, not native Windows ARM64.
