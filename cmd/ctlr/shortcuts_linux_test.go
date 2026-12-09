@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -222,6 +223,28 @@ func dconfCalls(t *testing.T, log string) []string {
 		t.Fatal(err)
 	}
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func TestDconfSessionBusAddress(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "dconf"), []byte("#!/bin/sh\nprintf '%s\\n' \"$DBUS_SESSION_BUS_ADDRESS\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct{ name, address, runtimeDir, want string }{
+		{"explicit address", "unix:abstract=desktop", "/ignored", "unix:abstract=desktop"},
+		{"runtime directory", "", "/run/user/test session", "unix:path=/run/user/test%20session/bus"},
+		{"autolaunch", "autolaunch:", "/run/user/test", "unix:path=/run/user/test/bus"},
+		{"default directory", "", "", "unix:path=/run/user/" + strconv.Itoa(os.Getuid()) + "/bus"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", tc.address)
+			t.Setenv("XDG_RUNTIME_DIR", tc.runtimeDir)
+			if got, err := dconfRun(context.Background())("reset", gnomeShortcutListKey); err != nil || got != tc.want {
+				t.Fatalf("dconf bus address = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestUninstallGNOMEShortcuts(t *testing.T) {

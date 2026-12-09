@@ -10,9 +10,20 @@ build:
 	$(GO) build -o dist/ ./$(COMMAND)
 
 install:
-	ctlr stop
-	$(GO) install ./$(COMMAND)
-	ctlr start
+	@set -e; \
+	bin_dir=$$($(GO) env GOBIN); \
+	if [ -z "$$bin_dir" ]; then \
+		go_path=$$($(GO) env GOPATH); \
+		bin_dir=$${go_path%%:*}/bin; \
+	fi; \
+	ctlr="$$bin_dir/ctlr"; \
+	if [ -x "$$ctlr" ]; then \
+		"$$ctlr" stop; \
+	elif command -v ctlr >/dev/null 2>&1; then \
+		ctlr stop; \
+	fi; \
+	$(GO) install ./$(COMMAND); \
+	"$$ctlr" start
 
 linux darwin:
 	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ ./$(COMMAND)

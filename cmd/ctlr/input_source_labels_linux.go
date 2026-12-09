@@ -26,9 +26,7 @@ type kdeLayoutNames struct {
 	LongName    string
 }
 
-// inputSourceLabelBus opens an existing local bus without autolaunch. Bound the
-// socket dial and authentication as well as D-Bus calls.
-func inputSourceLabelBus(ctx context.Context) *dbus.Conn {
+func linuxSessionBusAddress() string {
 	address := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
 	if address == "" || address == "autolaunch:" {
 		dir := os.Getenv("XDG_RUNTIME_DIR")
@@ -37,12 +35,18 @@ func inputSourceLabelBus(ctx context.Context) *dbus.Conn {
 		}
 		address = "unix:path=" + dbus.EscapeBusAddressValue(filepath.Join(dir, "bus"))
 	}
+	return address
+}
+
+// inputSourceLabelBus opens an existing local bus without autolaunch. Bound the
+// socket dial and authentication as well as D-Bus calls.
+func inputSourceLabelBus(ctx context.Context) *dbus.Conn {
 	deadline, _ := ctx.Deadline()
 	if limit := time.Now().Add(gnomeRequestTimeout); deadline.IsZero() || limit.Before(deadline) {
 		deadline = limit
 	}
 	dialer := net.Dialer{Deadline: deadline}
-	for _, addr := range strings.Split(address, ";") {
+	for _, addr := range strings.Split(linuxSessionBusAddress(), ";") {
 		keys, ok := strings.CutPrefix(addr, "unix:")
 		if !ok {
 			continue

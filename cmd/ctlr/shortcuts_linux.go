@@ -27,10 +27,13 @@ func gnomeShortcutPath(index int) string {
 }
 
 func dconfRun(ctx context.Context) func(args ...string) (string, error) {
+	address := linuxSessionBusAddress()
 	return func(args ...string) (string, error) {
 		query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
 		defer cancel()
-		out, err := exec.CommandContext(query, "dconf", args...).CombinedOutput()
+		cmd := exec.CommandContext(query, "dconf", args...)
+		cmd.Env = append(cmd.Environ(), "DBUS_SESSION_BUS_ADDRESS="+address)
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("dconf %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 		}
