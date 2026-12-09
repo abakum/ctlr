@@ -134,13 +134,12 @@ your keyboard languages as described in the manual instructions below.
 To update and refresh autostart:
 
 ```powershell
-ctlr stop
 scoop update ctlr
 ```
 
-Scoop skips the update if it detects the running switcher, before it runs any
-package hooks. The per-user install hook refreshes autostart after the update;
-without hooks, run `ctlr install` again to refresh the task.
+For a per-user installation with hooks, the uninstall hook stops the switcher
+and the install hook refreshes autostart. Without hooks, run `ctlr install`
+again to refresh the task.
 
 Use `scoop uninstall ctlr` to remove the package. The per-user uninstall hook
 stops the switcher and removes its sign-in task. For a global installation or

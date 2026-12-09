@@ -266,6 +266,15 @@ jobs:
             echo "Tag $TAG no longer points to $SHA." >&2
             exit 1
           fi
+          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-lw$"))) | .tag_name')
+          previous_tag=$(printf '%s\n' "$published_tags" "$TAG" | sort -Vu | \
+            awk -v tag="$TAG" '$0 == tag {print previous; exit} {previous=$0}')
+          repo_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+          notes="[Installation instructions (RELEASE.md)]($repo_url/blob/$TAG/RELEASE.md)"
+          if [[ -n "$previous_tag" ]]; then
+            notes+=$'\n\n'"**Full Changelog**: [$previous_tag...$TAG]($repo_url/compare/$previous_tag...$TAG)"
+          fi
           gh release create "$TAG" "${archives[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "ctlr $TAG" \
-            --notes "[Installation instructions (RELEASE.md)]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/RELEASE.md)"
+            --notes "$notes"
