@@ -11,6 +11,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--probe-x11" {
+		if err := probeX11Display(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	nonInteractive, err := parseUnixLifecycleFlag(os.Args[1:])
 	if err == nil && nonInteractive {
 		err = runUnattended(os.Args[1])
@@ -102,15 +108,20 @@ func runUnattended(command string) error {
 	if os.Geteuid() == 0 || !desktopSession() {
 		return fmt.Errorf("cannot %s: rerun from your graphical session without sudo", command)
 	}
+	if command == "install" {
+		if err := resolveDesktopSession(); err != nil {
+			return err
+		}
+	}
 	defer beginRun(os.Args[1:])()
 	exe = resolveExe()
 	printVersionInfo()
 	return runUnixLifecycle(command,
-		func() (func(), error) { return prepareInstall(false) }, installAutostart,
+		func() (func(), error) { return prepareInstall(false) }, installAutostart, checkBackgroundStart,
 		func() error { return removeAutostart(true) }, stopInstalledTask, startBackground)
 }
 
-func runUnixLifecycle(command string, prepare func() (func(), error), register, remove, stop, start func() error) error {
+func runUnixLifecycle(command string, prepare func() (func(), error), register, probe, remove, stop, start func() error) error {
 	if command == "uninstall" {
 		return errors.Join(remove(), stop())
 	}
@@ -120,6 +131,9 @@ func runUnixLifecycle(command string, prepare func() (func(), error), register, 
 	}
 	if autostartErr != nil {
 		return fmt.Errorf("cannot configure autostart: %w", autostartErr)
+	}
+	if err := probe(); err != nil {
+		return fmt.Errorf("autostart is configured; the switcher was not started in this session: %w. Rerun ctlr install from your graphical terminal without sudo", err)
 	}
 	if err := stop(); err != nil {
 		return err

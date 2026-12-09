@@ -96,6 +96,12 @@ They do not prompt for key rebinding or offer to restart the display manager,
 and they return a nonzero status on lifecycle errors. They still require the
 desktop account and its graphical session; they do not grant input access.
 
+On Linux, if the immediate X11 connection fails after autostart was configured,
+the non-interactive installer leaves autostart in place and skips starting a
+new process. Retry from a working graphical terminal using the absolute path
+shown by Homebrew, for example `/home/linuxbrew/.linuxbrew/bin/ctlr install`.
+Wayland sessions do not require an XWayland connection for this check.
+
 For Homebrew installations, use `ctlr` in place of the full executable paths
 in the manual instructions.
 

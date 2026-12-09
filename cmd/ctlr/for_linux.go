@@ -492,7 +492,7 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 		go watchDevices(evdevCtx, inbox, leftCode, rightCode)
 	}
 	var x11 chan xrecordMessage
-	if !isWaylandSession() && os.Getenv("DISPLAY") != "" {
+	if usesX11Capture() {
 		x11 = make(chan xrecordMessage)
 		go listenX11Record(ctx, x11, interactive)
 	} else {
@@ -575,6 +575,46 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 }
 
 func inputSourceKeyNames() [2]string { return [2]string{"Left Ctrl", "Right Ctrl"} }
+
+func usesX11Capture() bool { return !isWaylandSession() && os.Getenv("DISPLAY") != "" }
+
+func resolveDesktopSession() error {
+	if !usesX11Capture() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	// A package hook may retain DISPLAY but lose the Wayland session markers.
+	if output, err := exec.CommandContext(ctx, "loginctl", "show-session", "self", "--property=Type", "--value").Output(); err == nil &&
+		strings.TrimSpace(string(output)) == "wayland" {
+		return os.Setenv("XDG_SESSION_TYPE", "wayland")
+	}
+	return nil
+}
+
+func checkBackgroundStart() error {
+	if !usesX11Capture() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return checkX11Display(ctx, exe)
+}
+
+func checkX11Display(ctx context.Context, executable string) error {
+	// XCB can block during connection setup; bound it in a subprocess.
+	if err := exec.CommandContext(ctx, executable, "--probe-x11").Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return errors.New("timed out connecting to the X11 display")
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return errors.New("cannot connect to the X11 display; check DISPLAY and X11 authorization")
+		}
+		return fmt.Errorf("cannot run X11 display check: %w", err)
+	}
+	return nil
+}
 
 func desktopSession() bool {
 	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" ||

@@ -208,6 +208,15 @@ func listenX11Record(ctx context.Context, inbox chan<- xrecordMessage, interacti
 	}
 }
 
+func probeX11Display() error {
+	conn := C.xcb_connect(nil, nil)
+	defer C.xcb_disconnect(conn)
+	if C.xcb_connection_has_error(conn) != 0 {
+		return fmt.Errorf("could not connect to display")
+	}
+	return nil
+}
+
 func runX11Record(ctx context.Context, inbox chan<- xrecordMessage, interactive bool) error {
 	ctrl := C.xcb_connect(nil, nil)
 	defer C.xcb_disconnect(ctrl)

@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -35,11 +36,12 @@ func TestUnattendedUnixLifecycle(t *testing.T) {
 		command, fail string
 		steps         []string
 	}{
-		{"install", "", []string{"prepare", "register", "after", "stop", "start"}},
+		{"install", "", []string{"prepare", "register", "after", "probe", "stop", "start"}},
 		{"install", "prepare", []string{"prepare"}},
 		{"install", "register", []string{"prepare", "register"}},
-		{"install", "stop", []string{"prepare", "register", "after", "stop"}},
-		{"install", "start", []string{"prepare", "register", "after", "stop", "start"}},
+		{"install", "probe", []string{"prepare", "register", "after", "probe"}},
+		{"install", "stop", []string{"prepare", "register", "after", "probe", "stop"}},
+		{"install", "start", []string{"prepare", "register", "after", "probe", "stop", "start"}},
 		{"uninstall", "remove", []string{"remove", "stop"}},
 		{"uninstall", "stop", []string{"remove", "stop"}},
 		{"uninstall", "", []string{"remove", "stop"}},
@@ -58,9 +60,12 @@ func TestUnattendedUnixLifecycle(t *testing.T) {
 			prepare := func() (func(), error) {
 				return func() { steps = append(steps, "after") }, step("prepare")()
 			}
-			err := runUnixLifecycle(tc.command, prepare, step("register"), step("remove"), step("stop"), step("start"))
+			err := runUnixLifecycle(tc.command, prepare, step("register"), step("probe"), step("remove"), step("stop"), step("start"))
 			if (tc.fail == "" && err != nil) || (tc.fail != "" && !errors.Is(err, failure)) {
 				t.Fatalf("got error %v for failure %q", err, tc.fail)
+			}
+			if tc.fail == "probe" && !strings.Contains(err.Error(), "autostart is configured; the switcher was not started") {
+				t.Errorf("missing partial success diagnostic: %v", err)
 			}
 			if !reflect.DeepEqual(steps, tc.steps) {
 				t.Errorf("steps = %v, want %v", steps, tc.steps)

@@ -120,6 +120,12 @@ func prepareInstall(interactive bool) (func(), error) {
 	return nil, configureDarwinBindings(interactive)
 }
 
+func checkBackgroundStart() error { return nil }
+
+func resolveDesktopSession() error { return nil }
+
+func probeX11Display() error { return errors.New("X11 display check is only available on Linux") }
+
 func isInstalledTask(pid int) bool {
 	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	return err == nil && int(info.Eproc.Ucred.Uid) == os.Geteuid() && installedTaskPath(pid) == exe
