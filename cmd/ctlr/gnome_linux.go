@@ -158,9 +158,13 @@ func switchGNOMEX11Fallback(ctx context.Context, sources []gnomeInputSource, gro
 }
 
 func prepareInstall(interactive bool) (func(), error) {
+	return prepareInstallAttempt(interactive, nil)
+}
+
+func prepareInstallAttempt(interactive bool, attempt *installAttempt) (func(), error) {
 	kde, _ := inputSourceDesktop()
 	if kde {
-		return nil, installKDEShortcuts()
+		return nil, installKDEShortcuts(attempt)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
 	gnome, err := detectGNOME(ctx)
@@ -176,17 +180,17 @@ func prepareInstall(interactive bool) (func(), error) {
 	}
 	defer conn.Close()
 	bundled := gnomeSourceAPI{conn.Object(gnomeShell, ctlrSourcePath), ctlrSourceInterface}
-	reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath))
+	reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(gnomeShell, gnomeExtensionPath), attempt)
 	if err != nil {
 		return nil, err
 	}
 	if !reload {
-		if err := installGNOMEShortcuts(ctx, bundled); err != nil {
+		if err := installGNOMEShortcutsAttempt(ctx, bundled, attempt); err != nil {
 			return nil, err
 		}
 		return nil, setGNOMEShortcutsPending(false)
 	}
-	if err := setGNOMEShortcutsPending(true); err != nil {
+	if err := setGNOMEShortcutsPendingAttempt(true, attempt); err != nil {
 		return nil, err
 	}
 	return func() {
@@ -249,7 +253,7 @@ func displayManagerRestartCommand(ctx context.Context) (*exec.Cmd, error) {
 // prepareGNOMEExtension makes the ctlr extension available. reload reports
 // that GNOME Shell must load it in a new graphical session; the caller
 // continues installing because shortcuts and autostart survive a restart.
-func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject) (reload bool, err error) {
+func prepareGNOMEExtension(ctx context.Context, bundled gnomeSourceAPI, extensions dbus.BusObject, attempt *installAttempt) (reload bool, err error) {
 	query, cancel := context.WithTimeout(ctx, gnomeRequestTimeout)
 	probeErr := bundled.probe(query)
 	cancel()
@@ -316,12 +320,17 @@ This may re-enable other previously enabled extensions. Then rerun ctlr install.
 	}
 	cancel()
 	if newInstall && !dirPresent {
+		// The external installer does not return an identity for what it created.
+		attempt.keep("the GNOME extension installer may have left a bundle on disk")
 		if err := installGNOMEBundle(ctx, major); err != nil {
 			return false, err
 		}
 	}
 	query, cancel = context.WithTimeout(ctx, gnomeRequestTimeout)
 	var success bool
+	// Shell owns this shared state. Disabling the extension could undo an
+	// earlier or concurrent enable rather than this attempt's change.
+	attempt.keep("the GNOME extension's enablement may have changed")
 	err = extensions.CallWithContext(query, gnomeExtensionService+".EnableExtension", 0, gnomeExtensionID).Store(&success)
 	cancel()
 	if err != nil || !success {

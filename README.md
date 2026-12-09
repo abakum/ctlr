@@ -42,12 +42,15 @@ On Linux and macOS, startup output shows the layout name or ID for each tap
 key when it can be read from the current session.
 Use `ctlr install` to set up autostart and start the program, and `ctlr uninstall`
 to remove autostart and stop it. On Windows the executable is `ctlr.exe`.
+On Linux and macOS, run `ctlr uninstall` in your graphical session without
+`sudo`. It also removes the run log if autostart cleanup and stopping succeed.
+Homebrew calls the same cleanup before removing the cask files.
 
 `ctlr` records its most recent invocation in a log file:
 `~/.local/state/ctlr/ctlr.log` (`$XDG_STATE_HOME/ctlr/ctlr.log`) on Linux,
 `~/Library/Logs/ctlr.log` on macOS, and `%LocalAppData%\ctlr\ctlr.log` on
-Windows. Every user command, including `console` and a launch without arguments,
-shows the previous log, then replaces it with the current timestamp and arguments.
+Windows. Except for `uninstall` on Linux and macOS, user commands show the
+previous log, then replace it with the current timestamp and arguments.
 Errors follow the header; an internal background process inherits the log without
 replacing it. If the file is unavailable, the switcher still starts. Routine
 switching and key tracing are only shown by `ctlr console`. In the background,
@@ -167,6 +170,8 @@ both bindings. A working `ctlr console` does not verify that the LaunchAgent
 instance has permission to capture input. Use
 `launchctl print "gui/$(id -u)/github.abakum.ctlr"` and `~/Library/Logs/ctlr.log`
 to diagnose startup. `ctlr uninstall` unloads its agent and removes the plist.
+It also removes a saved binding file if both keys match the built-in defaults
+(left and right Command), but keeps custom bindings and system input sources.
 When migrating from EnRu, unload its old agent separately with
 `launchctl bootout "gui/$(id -u)/github.abakum.EnRu"`.
 

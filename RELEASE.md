@@ -60,7 +60,7 @@ Follow the platform-specific keyboard and permission instructions below.
 Homebrew does not grant Accessibility on macOS or configure input-device
 permissions on Linux. Do not also copy an archive version into another folder
 or use `brew services`. The tap may lag the latest GitHub release. The prebuilt
-Linux executable requires x86-64 and glibc 2.34 or newer.
+Linux executable requires x86-64, system glibc 2.34 or newer, and `libxcb.so.1`.
 
 For the cask, update or remove it using the following commands. An upgrade
 refreshes autostart; uninstall removes autostart and stops the switcher before
@@ -95,6 +95,12 @@ and `ctlr uninstall --non-interactive` can use those forms for package hooks.
 They do not prompt for key rebinding or offer to restart the display manager,
 and they return a nonzero status on lifecycle errors. They still require the
 desktop account and its graphical session; they do not grant input access.
+
+For releases after 0.7.16, `ctlr uninstall` and its non-interactive form remove
+the run log after successful desktop cleanup. On macOS they also remove a
+saved key pair that matches the built-in defaults and keep custom bindings.
+The cask delegates this cleanup to the installed version of `ctlr`; it does
+not remove those files itself.
 
 On Linux, if the immediate X11 connection fails after autostart was configured,
 the non-interactive installer leaves autostart in place and skips starting a

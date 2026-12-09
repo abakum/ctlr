@@ -16,6 +16,189 @@ import (
 
 const otherGNOMEShortcut = gnomeShortcutListKey + "/custom0/"
 
+func TestRollbackGNOMEShortcut(t *testing.T) {
+	for _, mode := range []string{"partly written", "listed with new neighbor", "modified", "unconfirmed", "duplicate"} {
+		t.Run(mode, func(t *testing.T) {
+			path := gnomeShortcutPath(0)
+			change := gnomeShortcutChange{path: path, settings: map[string]string{"binding": "'<Control>1'"}, listed: mode != "unconfirmed"}
+			list := "['" + otherGNOMEShortcut + "']"
+			if mode != "partly written" {
+				list = "['" + path + "', '" + otherGNOMEShortcut + "']"
+			}
+			if mode == "duplicate" {
+				list = "['" + path + "', '" + path + "', '" + otherGNOMEShortcut + "']"
+			}
+			binding := "'<Control>1'"
+			if mode == "modified" {
+				binding = "'<Alt>1'"
+			}
+			run := func(args ...string) (string, error) {
+				switch strings.Join(args[:2], " ") {
+				case "list " + path:
+					return "binding", nil
+				case "read " + path + "binding":
+					return binding, nil
+				case "read " + gnomeShortcutListKey:
+					return list, nil
+				case "write " + gnomeShortcutListKey:
+					list = args[2]
+				case "reset " + path + "binding":
+					binding = ""
+				default:
+					t.Fatalf("unexpected command: %q", args)
+				}
+				return "", nil
+			}
+			beforeList, beforeBinding := list, binding
+			if err := change.rollback(run); mode == "modified" || mode == "unconfirmed" || mode == "duplicate" {
+				if err == nil || list != beforeList || binding != beforeBinding {
+					t.Fatalf("must leave unverified shortcut: list %q, binding %q, error %v", list, binding, err)
+				}
+			} else if err != nil || list != "['"+otherGNOMEShortcut+"']" || binding != "" {
+				t.Fatalf("must remove just our shortcut: list %q, binding %q, error %v", list, binding, err)
+			}
+		})
+	}
+}
+
+func TestUnattendedGNOMEMarkerRollback(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path, err := gnomeShortcutsPendingPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempt installAttempt
+	failure := errors.New("autostart registration failed")
+	if err := setGNOMEShortcutsPendingAttempt(true, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.rollback(failure); err != failure {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("new marker was not removed: %v", err)
+	}
+	if err := setGNOMEShortcutsPending(true); err != nil {
+		t.Fatal(err)
+	}
+	attempt = nil
+	if err := setGNOMEShortcutsPendingAttempt(true, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.rollback(failure); err != failure {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("prior marker was removed: %v", err)
+	}
+}
+
+func TestUnattendedKDEShortcutRollback(t *testing.T) {
+	for _, mode := range []string{"later failure", "assignment rejected", "changed binding", "preexisting action"} {
+		t.Run(mode, func(t *testing.T) {
+			conn := testSessionBus(t)
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			const key = int32(0x04000000 | '1')
+			const foreign = int32(0x08000000 | '1')
+			var mu sync.Mutex
+			registered := mode == "preexisting action"
+			var ctrlr, native []int32
+			if mode == "assignment rejected" {
+				native = []int32{key}
+			}
+			id, nativeID := kdeShortcutID(0), []string{"native", "action"}
+			methods := map[string]interface{}{
+				"shortcut": func(action []string) ([]int32, *dbus.Error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if action[0] == nativeID[0] {
+						return native, nil
+					}
+					return ctrlr, nil
+				},
+				"allActionsForComponent": func([]string) ([][]string, *dbus.Error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if registered {
+						return [][]string{id}, nil
+					}
+					return nil, nil
+				},
+				"isGlobalShortcutAvailable": func(int32, string) (bool, *dbus.Error) {
+					mu.Lock()
+					defer mu.Unlock()
+					return len(native) == 0 && len(ctrlr) == 0, nil
+				},
+				"doRegister": func([]string) *dbus.Error {
+					mu.Lock()
+					defer mu.Unlock()
+					registered = true
+					return nil
+				},
+				"setShortcut": func(_ []string, keys []int32, _ uint32) ([]int32, *dbus.Error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if mode != "assignment rejected" {
+						ctrlr = keys
+					}
+					return ctrlr, nil
+				},
+				"setForeignShortcut": func(_ []string, keys []int32) *dbus.Error {
+					mu.Lock()
+					defer mu.Unlock()
+					native = keys
+					return nil
+				},
+				"unregister": func(string, string) (bool, *dbus.Error) {
+					mu.Lock()
+					defer mu.Unlock()
+					wasRegistered := registered
+					registered, ctrlr = false, nil
+					return wasRegistered, nil
+				},
+			}
+			if err := conn.ExportMethodTable(methods, "/kglobalaccel", "org.kde.KGlobalAccel"); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			var attempt installAttempt
+			assigned := []int32(nil)
+			if mode == "assignment rejected" {
+				assigned = []int32{key}
+			}
+			err := installKDECommandShortcut(ctx, conn.Object(conn.Names()[0], "/kglobalaccel"), 0, key, nativeID, assigned, &attempt)
+			if (err != nil) != (mode == "assignment rejected") {
+				t.Fatalf("assign shortcut: %v", err)
+			}
+			if mode == "changed binding" {
+				mu.Lock()
+				ctrlr = []int32{foreign}
+				mu.Unlock()
+			}
+			failure := errors.New("registration failed")
+			if err := attempt.rollback(failure); !errors.Is(err, failure) || (err != failure) != (mode == "changed binding") {
+				t.Fatalf("rollback: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if registered != (mode == "changed binding" || mode == "preexisting action") {
+				t.Fatalf("unexpected registration status: %t", registered)
+			}
+			if mode == "assignment rejected" && (len(native) != 1 || native[0] != key) {
+				t.Fatalf("native shortcut was not restored: %v", native)
+			}
+			dir, err := kdeShortcutDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, id[0])); mode == "changed binding" && err != nil || mode != "changed binding" && !os.IsNotExist(err) {
+				t.Fatalf("unexpected command file status: %v", err)
+			}
+		})
+	}
+}
+
 func fakeDconf(t *testing.T, list string) string {
 	t.Helper()
 	dir := t.TempDir()

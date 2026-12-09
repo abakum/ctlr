@@ -18,14 +18,19 @@ func main() {
 		return
 	}
 	nonInteractive, err := parseUnixLifecycleFlag(os.Args[1:])
-	if err == nil && nonInteractive {
-		err = runUnattended(os.Args[1])
+	uninstalling := len(os.Args) > 1 && os.Args[1] == "uninstall"
+	if err == nil && (nonInteractive || uninstalling) {
+		if uninstalling {
+			err = runUnixUninstall()
+		} else {
+			err = runUnattendedInstall()
+		}
 	}
 	if err != nil {
 		loge("%v", err)
 		os.Exit(1)
 	}
-	if nonInteractive {
+	if nonInteractive || uninstalling {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--background" {
@@ -57,11 +62,6 @@ func main() {
 			}
 			fallthrough
 		case "start":
-		case "uninstall":
-			if err := removeAutostart(false); err != nil {
-				loge("Cannot remove autostart: %v", err)
-			}
-			fallthrough
 		case "stop":
 			if err := stopTask(); err != nil {
 				loge("Cannot stop: %v", err)
@@ -104,42 +104,52 @@ func parseUnixLifecycleFlag(args []string) (bool, error) {
 	return false, nil
 }
 
-func runUnattended(command string) error {
+func runUnattendedInstall() error {
 	if os.Geteuid() == 0 || !desktopSession() {
-		return fmt.Errorf("cannot %s: rerun from your graphical session without sudo", command)
+		return errors.New("cannot install: rerun from your graphical session without sudo")
 	}
-	if command == "install" {
-		if err := resolveDesktopSession(); err != nil {
-			return err
-		}
+	if err := resolveDesktopSession(); err != nil {
+		return err
 	}
 	defer beginRun(os.Args[1:])()
 	exe = resolveExe()
 	printVersionInfo()
-	return runUnixLifecycle(command,
-		func() (func(), error) { return prepareInstall(false) }, installAutostart, checkBackgroundStart,
-		func() error { return removeAutostart(true) }, stopInstalledTask, startBackground)
+	return runUnixInstall(registerUnattendedInstall, checkBackgroundStart, stopInstalledTask, startBackground)
 }
 
-func runUnixLifecycle(command string, prepare func() (func(), error), register, probe, remove, stop, start func() error) error {
-	if command == "uninstall" {
-		return errors.Join(remove(), stop())
+func runUnixUninstall() error {
+	if os.Geteuid() == 0 || !desktopSession() {
+		return errors.New("cannot uninstall: rerun from your graphical session without sudo")
 	}
-	prepareErr, autostartErr := install(prepare, register)
-	if prepareErr != nil {
-		return fmt.Errorf("cannot prepare installation: %w", prepareErr)
+	exe = resolveExe()
+	printVersionInfo()
+	return uninstallUnix(func() error { return removeAutostart(true) }, stopInstalledTask, removeRunLog, removeDefaultBindings)
+}
+
+func uninstallUnix(remove, stop func() error, clean ...func() error) error {
+	if err := errors.Join(remove(), stop()); err != nil {
+		return err
 	}
-	if autostartErr != nil {
-		return fmt.Errorf("cannot configure autostart: %w", autostartErr)
+	for _, cleanup := range clean {
+		if err := cleanup(); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+		}
+	}
+	return nil
+}
+
+func runUnixInstall(register, probe, stop, start func() error) error {
+	if err := register(); err != nil {
+		return err
 	}
 	if err := probe(); err != nil {
 		return fmt.Errorf("autostart is configured; the switcher was not started in this session: %w. Rerun ctlr install from your graphical terminal without sudo", err)
 	}
 	if err := stop(); err != nil {
-		return err
+		return fmt.Errorf("autostart is configured; the switcher was not restarted: %w", err)
 	}
 	if err := start(); err != nil {
-		return err
+		return fmt.Errorf("autostart is configured; the switcher was not started: %w", err)
 	}
 	fmt.Println("Started in the background.")
 	return nil

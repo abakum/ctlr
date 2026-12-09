@@ -646,11 +646,31 @@ func isInstalledTask(pid int) bool {
 }
 
 func installAutostart() error {
+	return installAutostartAttempt(nil)
+}
+
+func installAutostartAttempt(attempt *installAttempt) error {
 	autostartDir := filepath.Join(os.Getenv("HOME"), ".config", "autostart")
 	if err := os.MkdirAll(autostartDir, 0755); err != nil {
 		return fmt.Errorf("could not create autostart directory: %v", err)
 	}
+	desktopPath := filepath.Join(autostartDir, "ctlr.desktop")
+	content := autostartDesktopEntry()
+	if attempt != nil {
+		file, err := createInstallFile(desktopPath, content, 0644)
+		attempt.undo(file.remove)
+		if err != nil {
+			return fmt.Errorf("could not create .desktop file: %w", err)
+		}
+	} else if err := os.WriteFile(desktopPath, []byte(content), 0644); err != nil {
+		return fmt.Errorf("could not create .desktop file: %w", err)
+	}
 
+	fmt.Printf("Autostart installed: %s\n", desktopPath)
+	return nil
+}
+
+func autostartDesktopEntry() string {
 	// Quote the Exec argument, then escape it for the Desktop Entry value.
 	execArg := `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`, `%`, `%%`).Replace(exe) + `"`
 	if strings.ContainsAny(exe, "%=") {
@@ -660,8 +680,7 @@ func installAutostart() error {
 	}
 	execValue := strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\t", `\t`, "\r", `\r`).Replace(execArg)
 
-	desktopPath := filepath.Join(autostartDir, "ctlr.desktop")
-	content := fmt.Sprintf(`[Desktop Entry]
+	return fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=ctlr
 Comment=%s
@@ -669,24 +688,28 @@ Exec=%s --startup
 Terminal=false
 Hidden=false
 `, Description, execValue)
-
-	if err := os.WriteFile(desktopPath, []byte(content), 0644); err != nil {
-		return fmt.Errorf("could not create .desktop file: %v", err)
-	}
-
-	fmt.Printf("Autostart installed: %s\n", desktopPath)
-	return nil
 }
+
+func removeDefaultBindings() error { return nil }
 
 func removeAutostart(strict bool) error {
 	autostartDir := filepath.Join(os.Getenv("HOME"), ".config", "autostart")
 	desktopPath := filepath.Join(autostartDir, "ctlr.desktop")
 
-	err := os.Remove(desktopPath)
+	var err error
+	remove := true
+	if strict {
+		remove, err = canRemoveAutostartFile(desktopPath, autostartDesktopEntry())
+	}
+	if err == nil && remove {
+		err = os.Remove(desktopPath)
+	}
 	if err != nil && !os.IsNotExist(err) {
 		err = fmt.Errorf("could not remove .desktop file: %w", err)
 	} else {
-		fmt.Printf("Autostart removed: %s\n", desktopPath)
+		if remove && err == nil {
+			fmt.Printf("Autostart removed: %s\n", desktopPath)
+		}
 		err = nil
 	}
 	if pendingErr := setGNOMEShortcutsPending(false); pendingErr != nil {

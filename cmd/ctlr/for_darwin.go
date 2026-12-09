@@ -117,6 +117,10 @@ func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) erro
 }
 
 func prepareInstall(interactive bool) (func(), error) {
+	return prepareInstallAttempt(interactive, nil)
+}
+
+func prepareInstallAttempt(interactive bool, _ *installAttempt) (func(), error) {
 	return nil, configureDarwinBindings(interactive)
 }
 
@@ -142,6 +146,10 @@ func inputSourceKeyNames() [2]string {
 }
 
 func installAutostart() error {
+	return installAutostartAttempt(nil)
+}
+
+func installAutostartAttempt(attempt *installAttempt) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("could not determine HOME: %v", err)
@@ -152,9 +160,26 @@ func installAutostart() error {
 	}
 
 	plistPath := filepath.Join(launchAgentsDir, plistName)
+	content := launchAgentPlist()
+	if attempt != nil {
+		file, err := createInstallFile(plistPath, content, 0644)
+		attempt.undo(file.remove)
+		if err != nil {
+			return fmt.Errorf("could not create plist: %w", err)
+		}
+	} else if err := os.WriteFile(plistPath, []byte(content), 0644); err != nil {
+		return fmt.Errorf("could not create plist: %w", err)
+	}
+
+	fmt.Printf("Autostart installed: %s\n", plistPath)
+	fmt.Println("Sign out and back in to verify autostart.")
+	return nil
+}
+
+func launchAgentPlist() string {
 	var escapedExe strings.Builder
 	_ = xml.EscapeText(&escapedExe, []byte(exe))
-	content := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -174,26 +199,25 @@ func installAutostart() error {
 </dict>
 </plist>
 `, launchAgentLabel, escapedExe.String())
-
-	if err := os.WriteFile(plistPath, []byte(content), 0644); err != nil {
-		return fmt.Errorf("could not create plist: %v", err)
-	}
-
-	fmt.Printf("Autostart installed: %s\n", plistPath)
-	fmt.Println("Sign out and back in to verify autostart.")
-	return nil
 }
 
-func removeAutostart(_ bool) error {
+func removeAutostart(strict bool) error {
 	return removeLaunchAgent(func(args ...string) ([]byte, error) {
 		return exec.Command("/bin/launchctl", args...).CombinedOutput()
-	})
+	}, strict)
 }
 
-func removeLaunchAgent(launchctl func(...string) ([]byte, error)) error {
+func removeLaunchAgent(launchctl func(...string) ([]byte, error), strict bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("could not determine HOME: %v", err)
+	}
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", plistName)
+	if strict {
+		remove, err := canRemoveAutostartFile(plistPath, launchAgentPlist())
+		if err != nil || !remove {
+			return err
+		}
 	}
 	target := fmt.Sprintf("gui/%d/%s", os.Getuid(), launchAgentLabel)
 	var bootoutErr error
@@ -206,7 +230,6 @@ func removeLaunchAgent(launchctl func(...string) ([]byte, error)) error {
 			}
 		}
 	}
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", plistName)
 	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
 		return errors.Join(bootoutErr, fmt.Errorf("could not remove plist: %w", err))
 	}

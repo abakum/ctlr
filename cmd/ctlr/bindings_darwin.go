@@ -36,27 +36,70 @@ func validDarwinBinding(slot int, code uint32) bool {
 	}
 }
 
+var defaultDarwinBindings = [2]uint32{leftCommandCode, rightCommandCode}
+
 func loadDarwinBindings() ([2]uint32, error) {
-	defaults := [2]uint32{leftCommandCode, rightCommandCode}
 	path, err := darwinBindingsPath()
 	if err != nil {
-		return defaults, err
+		return defaultDarwinBindings, err
 	}
-	data, err := os.ReadFile(path)
+	bindings, err := readDarwinBindings(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return defaults, nil
+		return defaultDarwinBindings, nil
 	}
+	return bindings, err
+}
+
+func readDarwinBindings(path string) ([2]uint32, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return defaults, fmt.Errorf("read bindings: %w", err)
+		return defaultDarwinBindings, fmt.Errorf("read bindings: %w", err)
 	}
+	return parseDarwinBindings(path, data)
+}
+
+func parseDarwinBindings(path string, data []byte) ([2]uint32, error) {
 	var codes []uint32
 	if err := json.Unmarshal(data, &codes); err != nil {
-		return defaults, fmt.Errorf("invalid bindings in %s: %w", path, err)
+		return defaultDarwinBindings, fmt.Errorf("invalid bindings in %s: %w", path, err)
 	}
 	if len(codes) != 2 || !validDarwinBinding(0, codes[0]) || !validDarwinBinding(1, codes[1]) {
-		return defaults, fmt.Errorf("invalid bindings in %s: expected a left and a right Control or Command key", path)
+		return defaultDarwinBindings, fmt.Errorf("invalid bindings in %s: expected a left and a right Control or Command key", path)
 	}
 	return [2]uint32{codes[0], codes[1]}, nil
+}
+
+func removeDefaultBindings() error {
+	path, err := darwinBindingsPath()
+	if err != nil {
+		return err
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil
+	}
+	bindings, err := parseDarwinBindings(path, data)
+	if err != nil || bindings != defaultDarwinBindings {
+		return nil
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cannot remove default bindings %q: %w", path, err)
+	}
+	return nil
 }
 
 func saveDarwinBindings(ctx context.Context, path string, codes [2]uint32) error {

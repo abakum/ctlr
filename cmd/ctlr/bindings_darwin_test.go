@@ -5,10 +5,58 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRemoveDefaultBindings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := darwinBindingsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := removeDefaultBindings(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("missing bindings were created: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		data string
+		keep bool
+	}{{"[ 55,\n 54 ]", false}, {"[59,54]", true}, {"[55,54] trailing data", true}} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeDefaultBindings(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if tc.keep && (err != nil || string(data) != tc.data) || !tc.keep && !os.IsNotExist(err) {
+			t.Fatalf("bindings %q: got %q, %v; keep = %t", tc.data, data, err, tc.keep)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".other", []byte("[55,54]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".other", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeDefaultBindings(); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(path); err != nil || target != path+".other" {
+		t.Fatalf("symlink changed: %q, %v", target, err)
+	}
+}
 
 func TestDarwinBindingPersistence(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

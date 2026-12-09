@@ -213,7 +213,7 @@ esac
 			defer cancel()
 			name := conn.Names()[0]
 			bundled := gnomeSourceAPI{conn.Object(name, ctlrSourcePath), ctlrSourceInterface}
-			reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath))
+			reload, err := prepareGNOMEExtension(ctx, bundled, conn.Object(name, gnomeExtensionPath), nil)
 			if (tc.failure == "" && err != nil) || (tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure))) {
 				t.Fatalf("error = %v, want %q", err, tc.failure)
 			}
