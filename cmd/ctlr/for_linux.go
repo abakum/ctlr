@@ -576,6 +576,35 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 
 func inputSourceKeyNames() [2]string { return [2]string{"Left Ctrl", "Right Ctrl"} }
 
+func desktopSession() bool {
+	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" ||
+		(os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "") {
+		return false
+	}
+	kde, gnome := inputSourceDesktop()
+	if !kde && !gnome {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gnomeRequestTimeout)
+	defer cancel()
+	conn := inputSourceLabelBus(ctx)
+	if conn == nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func isInstalledTask(pid int) bool {
+	proc := fmt.Sprintf("/proc/%d", pid)
+	var info syscall.Stat_t
+	if err := syscall.Stat(proc, &info); err != nil || info.Uid != uint32(os.Geteuid()) {
+		return false
+	}
+	path, err := os.Readlink(filepath.Join(proc, "exe"))
+	return err == nil && (path == exe || path == exe+" (deleted)")
+}
+
 func installAutostart() error {
 	autostartDir := filepath.Join(os.Getenv("HOME"), ".config", "autostart")
 	if err := os.MkdirAll(autostartDir, 0755); err != nil {
@@ -609,7 +638,7 @@ Hidden=false
 	return nil
 }
 
-func removeAutostart() error {
+func removeAutostart(strict bool) error {
 	autostartDir := filepath.Join(os.Getenv("HOME"), ".config", "autostart")
 	desktopPath := filepath.Join(autostartDir, "ctlr.desktop")
 
@@ -626,10 +655,11 @@ func removeAutostart() error {
 	if extensionErr := uninstallGNOMEExtension(); extensionErr != nil {
 		err = errors.Join(err, fmt.Errorf("could not remove the ctlr GNOME extension: %w", extensionErr))
 	}
-	if shortcutErr := uninstallGNOMEShortcuts(context.Background()); shortcutErr != nil {
+	kde, gnome := inputSourceDesktop()
+	if shortcutErr := uninstallGNOMEShortcuts(context.Background(), strict && gnome); shortcutErr != nil {
 		err = errors.Join(err, fmt.Errorf("could not remove the ctlr GNOME shortcuts: %w", shortcutErr))
 	}
-	if shortcutErr := uninstallKDEShortcuts(); shortcutErr != nil {
+	if shortcutErr := uninstallKDEShortcuts(strict && kde); shortcutErr != nil {
 		err = errors.Join(err, fmt.Errorf("could not remove the ctlr KDE shortcuts: %w", shortcutErr))
 	}
 	return err

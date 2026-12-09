@@ -157,7 +157,7 @@ func switchGNOMEX11Fallback(ctx context.Context, sources []gnomeInputSource, gro
 	return nil
 }
 
-func prepareInstall() (func(), error) {
+func prepareInstall(interactive bool) (func(), error) {
 	kde, _ := inputSourceDesktop()
 	if kde {
 		return nil, installKDEShortcuts()
@@ -192,6 +192,9 @@ func prepareInstall() (func(), error) {
 	return func() {
 		fmt.Println(gnomeLogoutHint)
 		fmt.Println("Autostart is configured. Shortcuts will be checked after you log in again; no rerun is needed.")
+		if !interactive {
+			return
+		}
 		scheduled, restartErr := offerDisplayManagerRestart(context.Background(), bufio.NewReader(os.Stdin))
 		if restartErr != nil {
 			fmt.Printf("Cannot restart the display manager: %v\n", restartErr)

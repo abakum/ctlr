@@ -4,12 +4,24 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
 
 func main() {
+	nonInteractive, err := parseUnixLifecycleFlag(os.Args[1:])
+	if err == nil && nonInteractive {
+		err = runUnattended(os.Args[1])
+	}
+	if err != nil {
+		loge("%v", err)
+		os.Exit(1)
+	}
+	if nonInteractive {
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--background" {
 		startConsole(context.Background(), false)
 		return
@@ -29,7 +41,7 @@ func main() {
 			startConsole(context.Background(), false)
 			return
 		case "install":
-			prepareErr, autostartErr := install(prepareInstall, installAutostart)
+			prepareErr, autostartErr := install(func() (func(), error) { return prepareInstall(true) }, installAutostart)
 			if prepareErr != nil {
 				loge("Cannot prepare installation: %v", prepareErr)
 				os.Exit(1)
@@ -40,7 +52,7 @@ func main() {
 			fallthrough
 		case "start":
 		case "uninstall":
-			if err := removeAutostart(); err != nil {
+			if err := removeAutostart(false); err != nil {
 				loge("Cannot remove autostart: %v", err)
 			}
 			fallthrough
@@ -71,6 +83,52 @@ func main() {
 
 	fmt.Println("Started in the background.")
 	printInputSourceLabels(inputSourceKeyNames(), len(os.Args) > 1 && os.Args[1] == "install")
+}
+
+func parseUnixLifecycleFlag(args []string) (bool, error) {
+	const flag = "--non-interactive"
+	for _, arg := range args {
+		if arg == flag {
+			if len(args) == 2 && args[1] == flag && (args[0] == "install" || args[0] == "uninstall") {
+				return true, nil
+			}
+			return false, fmt.Errorf("use %s only as: ctlr install %s or ctlr uninstall %s", flag, flag, flag)
+		}
+	}
+	return false, nil
+}
+
+func runUnattended(command string) error {
+	if os.Geteuid() == 0 || !desktopSession() {
+		return fmt.Errorf("cannot %s: rerun from your graphical session without sudo", command)
+	}
+	defer beginRun(os.Args[1:])()
+	exe = resolveExe()
+	printVersionInfo()
+	return runUnixLifecycle(command,
+		func() (func(), error) { return prepareInstall(false) }, installAutostart,
+		func() error { return removeAutostart(true) }, stopInstalledTask, startBackground)
+}
+
+func runUnixLifecycle(command string, prepare func() (func(), error), register, remove, stop, start func() error) error {
+	if command == "uninstall" {
+		return errors.Join(remove(), stop())
+	}
+	prepareErr, autostartErr := install(prepare, register)
+	if prepareErr != nil {
+		return fmt.Errorf("cannot prepare installation: %w", prepareErr)
+	}
+	if autostartErr != nil {
+		return fmt.Errorf("cannot configure autostart: %w", autostartErr)
+	}
+	if err := stop(); err != nil {
+		return err
+	}
+	if err := start(); err != nil {
+		return err
+	}
+	fmt.Println("Started in the background.")
+	return nil
 }
 
 func install(prepare func() (func(), error), autostart func() error) (prepareErr, autostartErr error) {

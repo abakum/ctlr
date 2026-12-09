@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,4 +72,24 @@ func stopTask() error {
 	}
 
 	return nil
+}
+
+func stopInstalledTask() error {
+	processes, err := ps.Processes()
+	if err != nil {
+		return fmt.Errorf("cannot list processes: %w", err)
+	}
+	var errs []error
+	for _, p := range processes {
+		if p == nil || p.Pid() == os.Getpid() || p.Executable() != filepath.Base(exe) {
+			continue
+		}
+		if !isInstalledTask(p.Pid()) {
+			continue
+		}
+		if err := syscall.Kill(p.Pid(), syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			errs = append(errs, fmt.Errorf("cannot stop background process %d: %w", p.Pid(), err))
+		}
+	}
+	return errors.Join(errs...)
 }

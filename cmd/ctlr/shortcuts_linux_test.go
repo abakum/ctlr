@@ -58,7 +58,7 @@ func TestUninstallGNOMEShortcuts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := fakeDconf(t, tc.list)
-			if err := uninstallGNOMEShortcuts(context.Background()); err != nil {
+			if err := uninstallGNOMEShortcuts(context.Background(), false); err != nil {
 				t.Fatalf("uninstall: %v", err)
 			}
 			if got := dconfCalls(t, log); strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
@@ -70,8 +70,21 @@ func TestUninstallGNOMEShortcuts(t *testing.T) {
 
 func TestUninstallGNOMEShortcutsWithoutDconf(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	if err := uninstallGNOMEShortcuts(context.Background()); err != nil {
+	if err := uninstallGNOMEShortcuts(context.Background(), false); err != nil {
 		t.Fatalf("uninstall without dconf: %v", err)
+	}
+	if err := uninstallGNOMEShortcuts(context.Background(), true); err == nil {
+		t.Fatal("unattended uninstall ignored missing dconf")
+	}
+}
+
+func TestUnattendedUninstallRejectsInvalidGNOMEShortcutList(t *testing.T) {
+	log := fakeDconf(t, "not-a-list")
+	if err := uninstallGNOMEShortcuts(context.Background(), true); err == nil {
+		t.Fatal("unattended uninstall ignored invalid dconf output")
+	}
+	if got := dconfCalls(t, log); len(got) != 1 || got[0] != "read "+gnomeShortcutListKey {
+		t.Fatalf("unexpected dconf calls: %v", got)
 	}
 }
 
@@ -121,7 +134,7 @@ func TestFinishGNOMEShortcuts(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.canceled {
-				if err := removeAutostart(); err != nil {
+				if err := removeAutostart(false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -226,7 +239,7 @@ func TestUninstallKDEShortcuts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := uninstallKDEShortcuts(); err != nil {
+	if err := uninstallKDEShortcuts(false); err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
 	mu.Lock()
@@ -240,7 +253,7 @@ func TestUninstallKDEShortcuts(t *testing.T) {
 			t.Fatalf("%s still exists: %v", path, err)
 		}
 	}
-	if err := uninstallKDEShortcuts(); err != nil {
+	if err := uninstallKDEShortcuts(false); err != nil {
 		t.Fatalf("second uninstall: %v", err)
 	}
 	mu.Lock()
@@ -267,13 +280,13 @@ func TestUninstallKDEShortcutsOutsideKDE(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[Desktop Entry]\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := uninstallKDEShortcuts(); err != nil {
+	if err := uninstallKDEShortcuts(false); err != nil {
 		t.Fatalf("uninstall outside KDE: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("file not removed outside KDE: %v", err)
 	}
-	if err := uninstallKDEShortcuts(); err != nil {
+	if err := uninstallKDEShortcuts(false); err != nil {
 		t.Fatalf("second uninstall outside KDE: %v", err)
 	}
 }

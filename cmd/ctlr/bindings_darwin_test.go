@@ -66,7 +66,7 @@ func TestConfigureDarwinBindingsWithoutTerminal(t *testing.T) {
 	os.Stdin = input
 	defer func() { os.Stdin = stdin }()
 
-	if err := configureDarwinBindings(); err != nil {
+	if err := configureDarwinBindings(true); err != nil {
 		t.Fatalf("noninteractive install failed: %v", err)
 	}
 	path, err := darwinBindingsPath()

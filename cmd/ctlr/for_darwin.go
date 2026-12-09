@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -114,7 +116,14 @@ func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) erro
 	}
 }
 
-func prepareInstall() (func(), error) { return nil, configureDarwinBindings() }
+func prepareInstall(interactive bool) (func(), error) {
+	return nil, configureDarwinBindings(interactive)
+}
+
+func isInstalledTask(pid int) bool {
+	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	return err == nil && int(info.Eproc.Ucred.Uid) == os.Geteuid() && installedTaskPath(pid) == exe
+}
 
 func finishStartupInstall() {}
 
@@ -169,7 +178,7 @@ func installAutostart() error {
 	return nil
 }
 
-func removeAutostart() error {
+func removeAutostart(_ bool) error {
 	return removeLaunchAgent(func(args ...string) ([]byte, error) {
 		return exec.Command("/bin/launchctl", args...).CombinedOutput()
 	})

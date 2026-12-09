@@ -221,17 +221,26 @@ func finishGNOMEShortcuts(ctx context.Context) error {
 	return setGNOMEShortcutsPending(false)
 }
 
-func uninstallGNOMEShortcuts(ctx context.Context) error {
+func uninstallGNOMEShortcuts(ctx context.Context, strict bool) error {
 	if _, err := exec.LookPath("dconf"); err != nil {
+		if strict {
+			return err
+		}
 		return nil
 	}
 	run := dconfRun(ctx)
 	output, err := run("read", gnomeShortcutListKey)
 	if err != nil {
+		if strict {
+			return err
+		}
 		return nil
 	}
 	entries, ok := gnomeShortcutEntries(output)
 	if !ok {
+		if strict {
+			return fmt.Errorf("unexpected GNOME shortcut list: %s", output)
+		}
 		return nil
 	}
 	ctlr := map[string]bool{gnomeShortcutPath(0): true, gnomeShortcutPath(1): true}
@@ -249,6 +258,14 @@ func uninstallGNOMEShortcuts(ctx context.Context) error {
 	if len(removed) == 0 {
 		return nil
 	}
+	if strict {
+		// Keep the list as a retry record until all shortcut data is gone.
+		for _, path := range removed {
+			if _, err := run("reset", "-f", path); err != nil {
+				return err
+			}
+		}
+	}
 	if len(kept) == 0 {
 		// dconf cannot infer the type of an empty array literal.
 		_, err = run("reset", gnomeShortcutListKey)
@@ -259,9 +276,11 @@ func uninstallGNOMEShortcuts(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	for _, path := range removed {
-		if _, err := run("reset", "-f", path); err != nil {
-			errs = append(errs, err)
+	if !strict {
+		for _, path := range removed {
+			if _, err := run("reset", "-f", path); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	fmt.Printf("GNOME: removed %d ctlr layout shortcut(s).\n", len(removed))
@@ -389,7 +408,7 @@ func installKDECommandShortcut(ctx context.Context, accel dbus.BusObject, index 
 }
 
 // uninstallKDEShortcuts unregisters the ctlr command shortcuts and removes their desktop files.
-func uninstallKDEShortcuts() error {
+func uninstallKDEShortcuts(strict bool) error {
 	dir, err := kdeShortcutDir()
 	if err != nil {
 		return err
@@ -397,12 +416,14 @@ func uninstallKDEShortcuts() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*gnomeRequestTimeout)
 	defer cancel()
 	var errs []error
+	var serviceAvailable bool
 	if conn := inputSourceLabelBus(ctx); conn != nil {
 		const service = "org.kde.kglobalaccel"
 		var running bool
 		if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, service).Store(&running); err != nil {
 			errs = append(errs, fmt.Errorf("check KDE shortcut service: %w", err))
 		} else if running {
+			serviceAvailable = true
 			accel := conn.Object(service, "/kglobalaccel")
 			for i := 0; i < 2; i++ {
 				id := kdeShortcutID(i)
@@ -412,10 +433,22 @@ func uninstallKDEShortcuts() error {
 			}
 		}
 		conn.Close()
+	} else if strict {
+		return errors.New("cannot connect to the KDE session bus")
+	}
+	if strict && len(errs) != 0 {
+		return errors.Join(errs...)
 	}
 	for i := 0; i < 2; i++ {
 		id := kdeShortcutID(i)
-		err := os.Remove(filepath.Join(dir, id[0]))
+		path := filepath.Join(dir, id[0])
+		if strict && !serviceAvailable {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				return errors.New("cannot unregister ctlr shortcuts: KDE shortcut service is unavailable")
+			}
+			continue
+		}
+		err := os.Remove(path)
 		if os.IsNotExist(err) {
 			continue
 		}

@@ -91,10 +91,13 @@ func saveDarwinBindings(ctx context.Context, path string, codes [2]uint32) error
 	return os.Rename(f.Name(), path)
 }
 
-func configureDarwinBindings() error {
+func configureDarwinBindings(interactive bool) error {
 	codes, err := loadDarwinBindings()
 	if err != nil {
 		return err
+	}
+	if !interactive {
+		return nil
 	}
 	if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA); err != nil {
 		return nil

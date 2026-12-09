@@ -3,10 +3,12 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework CoreGraphics -framework CoreFoundation
+#cgo LDFLAGS: -framework CoreGraphics -framework CoreFoundation -framework Security
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hidsystem/IOLLEvent.h>
+#include <Security/AuthSession.h>
+#include <libproc.h>
 
 extern void goEventTapCallback(uintptr_t handle, uint32_t type, uint32_t keycode, uint64_t flags);
 
@@ -53,6 +55,13 @@ static inline void ctlr_remove_event_source(CFRunLoopSourceRef source) {
 static inline SInt32 ctlr_run_event_loop(void) {
     return CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
 }
+
+static inline int ctlr_desktop_session(void) {
+    SecuritySessionId session;
+    SessionAttributeBits flags;
+    return SessionGetInfo(callerSecuritySession, &session, &flags) == 0
+        && (flags & sessionHasGraphicAccess) && !(flags & sessionIsRemote);
+}
 */
 import "C"
 
@@ -61,7 +70,18 @@ import (
 	"errors"
 	"runtime"
 	"runtime/cgo"
+	"unsafe"
 )
+
+func desktopSession() bool { return C.ctlr_desktop_session() != 0 }
+
+func installedTaskPath(pid int) string {
+	var buf [C.PROC_PIDPATHINFO_MAXSIZE]C.char
+	if C.proc_pidpath(C.int(pid), unsafe.Pointer(&buf[0]), C.uint32_t(len(buf))) <= 0 {
+		return ""
+	}
+	return C.GoString(&buf[0])
+}
 
 // All state is accessed on the locked run-loop thread.
 type darwinEventTap struct {

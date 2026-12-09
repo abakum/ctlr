@@ -29,12 +29,18 @@ Choose your instructions: [Windows](#windows-installation),
 
 If you already have Homebrew, use the
 [Homebrew tap](https://github.com/abakum/homebrew-tap) instead of downloading
-an archive. To install the prebuilt executable on macOS or x86-64 Linux, run:
+an archive. Run Homebrew and `ctlr` from a terminal in your graphical desktop
+session, without `sudo`. To install the prebuilt executable on macOS or x86-64
+Linux, run:
 
 ```sh
 brew install abakum/tap/ctlr
-ctlr install
 ```
+
+If Homebrew reports `Installing Cask ctlr`, it attempts to configure autostart
+and start the switcher. If it warns that setup failed, run `ctlr install` from
+your graphical terminal after addressing the reported problem. If the tap
+still installs `ctlr` as a formula, run `ctlr install` yourself.
 
 Alternatively, build from source on macOS or Linux using `go-ctlr`. Homebrew
 installs Go as a build dependency, so you do not need to install it separately.
@@ -48,16 +54,25 @@ If Homebrew installed Go only for this build, you can remove it afterward with
 `brew uninstall go` if nothing else needs it. Building or upgrading `go-ctlr`
 from source will install Go again if needed.
 
-Install only one formula: both provide the `ctlr` executable. To switch
-formulas, follow the removal instructions below before installing the other one.
+Install only one package: both provide the `ctlr` executable.
 
-Follow the same platform-specific keyboard and permission instructions below;
-Homebrew installs the executable but does not grant input access or configure
-autostart automatically. Do not also copy an archive version into another
-folder or use `brew services`. The tap may lag the latest GitHub release.
-The prebuilt Linux executable requires x86-64 and glibc 2.34 or newer.
+Follow the platform-specific keyboard and permission instructions below.
+Homebrew does not grant Accessibility on macOS or configure input-device
+permissions on Linux. Do not also copy an archive version into another folder
+or use `brew services`. The tap may lag the latest GitHub release. The prebuilt
+Linux executable requires x86-64 and glibc 2.34 or newer.
 
-To update a Homebrew installation and refresh autostart:
+For the cask, update or remove it using the following commands. An upgrade
+refreshes autostart; uninstall removes autostart and stops the switcher before
+removing the executable. If cleanup fails, resolve the reported error and
+retry `brew uninstall ctlr` from your graphical terminal.
+
+```sh
+brew upgrade ctlr
+brew uninstall ctlr
+```
+
+For a formula installation, update and refresh autostart manually:
 
 ```sh
 ctlr stop
@@ -74,6 +89,12 @@ brew uninstall ctlr
 
 If you installed `go-ctlr`, use `brew upgrade abakum/tap/go-ctlr` and
 `brew uninstall go-ctlr` in place of the corresponding `brew` commands above.
+
+On macOS and Linux, releases that support `ctlr install --non-interactive`
+and `ctlr uninstall --non-interactive` can use those forms for package hooks.
+They do not prompt for key rebinding or offer to restart the display manager,
+and they return a nonzero status on lifecycle errors. They still require the
+desktop account and its graphical session; they do not grant input access.
 
 For Homebrew installations, use `ctlr` in place of the full executable paths
 in the manual instructions.
