@@ -159,8 +159,9 @@ Grant Accessibility permission in System Settings > Privacy & Security >
 Accessibility, then restart `ctlr`. The switcher uses a listen-only event tap
 and a private TIS function that may change in future macOS releases.
 It takes the order from the system's enabled input source preferences, not
-from recently used sources. If that order cannot be matched to the enabled
-keyboard sources, it skips the switch; use `ctlr console` for diagnostics.
+from recently used sources. Each tap switches only if its configured position
+matches an enabled keyboard source; extra sources found only by TIS do not
+change those positions. Use `ctlr console` for diagnostics.
 
 At graphical sign-in, the LaunchAgent at
 `~/Library/LaunchAgents/github.abakum.ctlr.plist` runs the switcher directly.

@@ -27,7 +27,8 @@ static ctlr_set_input_source_fn ctlr_resolve_setter(void) {
 
 enum {
     CTLR_SELECT_OK,
-    CTLR_ORDER_UNAVAILABLE,
+    CTLR_PREFERENCES_UNAVAILABLE,
+    CTLR_SOURCE_LIST_UNAVAILABLE,
     CTLR_SOURCE_MISSING,
     CTLR_SOURCE_UNRESOLVED,
     CTLR_SETTER_UNAVAILABLE,
@@ -89,21 +90,19 @@ static Boolean ctlr_matches(TISInputSourceRef src, CFDictionaryRef entry,
 
 static int ctlr_copy_input_source(CFIndex index, TISInputSourceRef *source) {
     CFStringRef domain = CFSTR("com.apple.HIToolbox");
-    if (!CFPreferencesAppSynchronize(domain)) {
-        return CTLR_ORDER_UNAVAILABLE;
-    }
+    CFPreferencesAppSynchronize(domain);
     // Only the configured array supplies positions, never the TIS enumeration or MRU.
     CFPropertyListRef configured = CFPreferencesCopyAppValue(CFSTR("AppleEnabledInputSources"), domain);
     if (!configured || CFGetTypeID(configured) != CFArrayGetTypeID()) {
         if (configured) {
             CFRelease(configured);
         }
-        return CTLR_ORDER_UNAVAILABLE;
+        return CTLR_PREFERENCES_UNAVAILABLE;
     }
     CFArrayRef list = TISCreateInputSourceList(NULL, false);
     if (!list) {
         CFRelease(configured);
-        return CTLR_ORDER_UNAVAILABLE;
+        return CTLR_SOURCE_LIST_UNAVAILABLE;
     }
 
     CFStringRef layoutNumber = ctlr_layout_key("kTISPropertyKeyLayoutNumber");
@@ -112,15 +111,17 @@ static int ctlr_copy_input_source(CFIndex index, TISInputSourceRef *source) {
     if (!matched) {
         CFRelease(list);
         CFRelease(configured);
-        return CTLR_ORDER_UNAVAILABLE;
+        return CTLR_SOURCE_LIST_UNAVAILABLE;
     }
     CFIndex position = 0;
-    TISInputSourceRef target = NULL;
-    Boolean duplicate = false;
+    int result = CTLR_SOURCE_MISSING;
     for (CFIndex row = 0; row < CFArrayGetCount(configured); row++) {
         CFDictionaryRef entry = CFArrayGetValueAtIndex(configured, row);
         if (CFGetTypeID(entry) != CFDictionaryGetTypeID()) {
-            position++;
+            if (position++ == index) {
+                result = CTLR_SOURCE_UNRESOLVED;
+                break;
+            }
             continue;
         }
         CFStringRef kind = CFDictionaryGetValue(entry, CFSTR("InputSourceKind"));
@@ -147,43 +148,21 @@ static int ctlr_copy_input_source(CFIndex index, TISInputSourceRef *source) {
                        kTISTypeKeyboardInputMethodModeEnabled)) {
             continue;
         }
-        if (!ambiguous && match && ctlr_selectable(match)) {
-            CFTypeRef id = TISGetInputSourceProperty(match, kTISPropertyInputSourceID);
-            if (id && CFSetContainsValue(matched, id)) {
-                duplicate = true;
-            } else if (id) {
-                CFSetAddValue(matched, id);
-                if (position == index) {
-                    target = match;
-                }
+        CFTypeRef id = !ambiguous && match && ctlr_selectable(match)
+            ? TISGetInputSourceProperty(match, kTISPropertyInputSourceID) : NULL;
+        // Failed matches still occupy a position. Sources only in the TIS
+        // enumeration have no configured position and must not veto a match.
+        if (position++ == index) {
+            result = CTLR_SOURCE_UNRESOLVED;
+            if (id && !CFSetContainsValue(matched, id)) {
+                *source = (TISInputSourceRef)CFRetain(match);
+                result = CTLR_SELECT_OK;
             }
+            break;
         }
-        // Failed matches still occupy a position.
-        position++;
-    }
-
-    // If another enabled keyboard source has no position here, its insertion
-    // point is unknown (for example, sources stored separately by macOS).
-    Boolean incomplete = duplicate;
-    for (CFIndex i = 0; i < CFArrayGetCount(list); i++) {
-        TISInputSourceRef src = (TISInputSourceRef)CFArrayGetValueAtIndex(list, i);
-        if (ctlr_keyboard_source(src) && ctlr_selectable(src)) {
-            CFTypeRef id = TISGetInputSourceProperty(src, kTISPropertyInputSourceID);
-            if (!id || !CFSetContainsValue(matched, id)) {
-                incomplete = true;
-                break;
-            }
+        if (id) {
+            CFSetAddValue(matched, id);
         }
-    }
-    int result = CTLR_SELECT_OK;
-    if (index < position && !target && !duplicate) {
-        result = CTLR_SOURCE_UNRESOLVED;
-    } else if (incomplete) {
-        result = CTLR_ORDER_UNAVAILABLE;
-    } else if (index >= position) {
-        result = CTLR_SOURCE_MISSING;
-    } else {
-        *source = (TISInputSourceRef)CFRetain(target);
     }
     CFRelease(matched);
     CFRelease(list);
@@ -260,8 +239,10 @@ func switchLayout(group uint) error {
 	switch C.ctlr_select_input_source(C.CFIndex(group), &status) {
 	case C.CTLR_SELECT_OK:
 		return nil
-	case C.CTLR_ORDER_UNAVAILABLE:
-		return fmt.Errorf("could not confirm configured input source order from HIToolbox preferences and enabled TIS sources")
+	case C.CTLR_PREFERENCES_UNAVAILABLE:
+		return fmt.Errorf("AppleEnabledInputSources is missing or invalid in com.apple.HIToolbox preferences")
+	case C.CTLR_SOURCE_LIST_UNAVAILABLE:
+		return fmt.Errorf("could not load enabled TIS sources")
 	case C.CTLR_SOURCE_MISSING:
 		return fmt.Errorf("no input source configured at position %d", group+1)
 	case C.CTLR_SOURCE_UNRESOLVED:
