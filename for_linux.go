@@ -20,29 +20,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func playBeep(freq uint) {
-	wavPath, err := generateWAVFile(freq, int(BeepDuration.Milliseconds()))
-	if err != nil {
-		fmt.Print("\a")
-		return
-	}
-	defer os.Remove(wavPath)
-
-	if _, err := exec.LookPath("paplay"); err == nil {
-		cmd := exec.Command("paplay", wavPath)
-		if err := cmd.Run(); err == nil {
-			return
-		}
-	}
-
-	if _, err := exec.LookPath("aplay"); err == nil {
-		cmd := exec.Command("aplay", "-q", wavPath)
-		if err := cmd.Run(); err == nil {
-			return
-		}
-	}
-
-	fmt.Print("\a")
+func playBeep(ctx context.Context, freq uint) {
+	playWAVBeep(ctx, freq, []string{"paplay"}, []string{"aplay", "-q"})
 }
 
 // switchMethod stores the name of the layout switching method for logging.
@@ -444,6 +423,8 @@ func valueName(v int32) string {
 }
 
 func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactive bool) {
+	sound, stopSound := startTapSound(ctx, playBeep)
+	defer stopSound()
 	var inbox chan message
 	var stopEvdev context.CancelFunc
 	defer func() {
@@ -504,6 +485,9 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 				if _, exists := tracker.devices[msg.Device]; exists {
 					delete(tracker.devices, msg.Device)
 					tracker.position = 0
+					if tracker.modifiersClear() {
+						tracker.soundLatched = false
+					}
 				}
 			case msg.added:
 				tracker.resetDevice(msg.Device, nil)
@@ -527,22 +511,24 @@ func listenKeyboards(ctx context.Context, leftCode, rightCode uint16, interactiv
 			}
 		}
 		switch completed {
+		case toggleLinuxSound:
+			sound.toggle()
 		case 1:
-			playBeep(FreqLeft)
 			forwardRemoteLayout(0, interactive)
 			if err := switchLayout(0); err != nil {
 				logSwitchError("Cannot select first input source: %v", err)
 			} else {
 				logo("Selected first input source")
 			}
+			sound.enqueue(FreqLeft)
 		case 2:
-			playBeep(FreqRight)
 			forwardRemoteLayout(1, interactive)
 			if err := switchLayout(1); err != nil {
 				logSwitchError("Cannot select second input source: %v", err)
 			} else {
 				logo("Selected second input source")
 			}
+			sound.enqueue(FreqRight)
 		}
 	}
 }

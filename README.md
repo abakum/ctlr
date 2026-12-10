@@ -8,6 +8,10 @@ another modifier is already held or is pressed before the tap key is released.
 Caps Lock already held before a tap, or its enabled lock state, does not block
 the tap. Pressing Caps Lock while the tap key is held cancels the tap.
 
+To mute or unmute the tone, hold one tap key and press the other. This does
+not change the layout. Release both keys before repeating the gesture.
+Sound is enabled again each time `ctlr` starts.
+
 ## Install Without Go
 
 [Step-by-step installation instructions for Windows, macOS, and Linux, including Homebrew](RELEASE.md).

@@ -392,12 +392,14 @@ func runX11Record(ctx context.Context, inbox chan<- xrecordMessage, interactive 
 					}
 				} else if source == 0 && active && !snapshotPending {
 					typ, code := int(p[0]), int(p[1])
-					completed := tracker.event(typ, code, binary.NativeEndian.Uint32(p[4:]), len(syntheticClients) != 0)
+					released, pressed := tracker.event(typ, code, binary.NativeEndian.Uint32(p[4:]), len(syntheticClients) != 0)
 					if interactive && typ >= 2 && typ <= 3 && keymap[code].position != 0 {
 						logo("X11 code:%v position:%v %s", code, keymap[code].position, valueName(int32(3-typ)))
 					}
-					if completed != 0 && !sendInput(ctx, inbox, xrecordMessage{position: completed}) {
-						return ctx.Err()
+					for _, result := range [2]int{released, pressed} {
+						if result != 0 && !sendInput(ctx, inbox, xrecordMessage{position: result}) {
+							return ctx.Err()
+						}
 					}
 				}
 			}

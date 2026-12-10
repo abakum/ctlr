@@ -10,17 +10,21 @@ package main
 #include <Security/AuthSession.h>
 #include <libproc.h>
 
-extern void goEventTapCallback(uintptr_t handle, uint32_t type, uint32_t keycode, uint64_t flags);
+extern void goEventTapCallback(uintptr_t handle, uint32_t type, uint32_t keycode, uint64_t flags, int physical);
 
 static CGEventRef ctlr_event_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
     (void)proxy;
     uint32_t keycode = 0;
     uint64_t flags = 0;
+    int physical = 0;
     if (type == kCGEventFlagsChanged) {
         keycode = (uint32_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
         flags = CGEventGetFlags(event);
+        // Quartz source metadata is a filter, not proof of hardware origin.
+        physical = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == 0
+            && CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState;
     }
-    goEventTapCallback((uintptr_t)info, type, keycode, flags);
+    goEventTapCallback((uintptr_t)info, type, keycode, flags, physical);
     return event;
 }
 
@@ -137,6 +141,16 @@ func (state *darwinEventTap) modifierEvent(keycode uint32, flags uint64) darwinK
 	}
 	if event.pressed {
 		event.modifiers = other
+		switch other {
+		case C.NX_DEVICELCTLKEYMASK | C.kCGEventFlagMaskControl:
+			event.otherKey = leftCtrlCode
+		case C.NX_DEVICERCTLKEYMASK | C.kCGEventFlagMaskControl:
+			event.otherKey = rightCtrlCode
+		case C.NX_DEVICELCMDKEYMASK | C.kCGEventFlagMaskCommand:
+			event.otherKey = leftCommandCode
+		case C.NX_DEVICERCMDKEYMASK | C.kCGEventFlagMaskCommand:
+			event.otherKey = rightCommandCode
+		}
 	} else if other != 0 {
 		event.cancel = true
 	}
@@ -144,7 +158,7 @@ func (state *darwinEventTap) modifierEvent(keycode uint32, flags uint64) darwinK
 }
 
 //export goEventTapCallback
-func goEventTapCallback(handle C.uintptr_t, eventType C.uint32_t, keycode C.uint32_t, flags C.uint64_t) {
+func goEventTapCallback(handle C.uintptr_t, eventType C.uint32_t, keycode C.uint32_t, flags C.uint64_t, physical C.int) {
 	state := cgo.Handle(handle).Value().(*darwinEventTap)
 	if state.err != nil {
 		return
@@ -160,6 +174,7 @@ func goEventTapCallback(handle C.uintptr_t, eventType C.uint32_t, keycode C.uint
 	}
 	if eventType == C.kCGEventFlagsChanged {
 		event = state.modifierEvent(uint32(keycode), uint64(flags))
+		event.physical = physical != 0
 	} else {
 		event.cancel = true
 	}

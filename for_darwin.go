@@ -23,22 +23,8 @@ const (
 	plistName        = launchAgentLabel + ".plist"
 )
 
-func playBeep(freq uint) {
-	wavPath, err := generateWAVFile(freq, int(BeepDuration.Milliseconds()))
-	if err != nil {
-		fmt.Print("\a")
-		return
-	}
-	defer os.Remove(wavPath)
-
-	if _, err := exec.LookPath("afplay"); err == nil {
-		cmd := exec.Command("afplay", wavPath)
-		if err := cmd.Run(); err == nil {
-			return
-		}
-	}
-
-	fmt.Print("\a")
+func playBeep(ctx context.Context, freq uint) {
+	playWAVBeep(ctx, freq, []string{"afplay"})
 }
 
 func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) error {
@@ -59,7 +45,9 @@ func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) erro
 	case <-startup.C:
 		return fmt.Errorf("timed out starting the macOS event tap")
 	}
-	var tap darwinTap
+	tap := darwinTap{keys: keys}
+	sound, stopSound := startTapSound(ctx, playBeep)
+	defer stopSound()
 	logSwitchError := retryLog(interactive)
 
 	for {
@@ -73,17 +61,21 @@ func listenKeyboards(ctx context.Context, keys [2]uint32, interactive bool) erro
 		}
 
 		key := tap.handle(ev)
+		if key == toggleDarwinSound {
+			sound.toggle()
+			continue
+		}
 		for i, bound := range keys {
 			if key != bound {
 				continue
 			}
-			playBeep([2]uint{FreqLeft, FreqRight}[i])
 			name := [2]string{"first input source", "second input source"}[i]
 			if err := switchLayout(uint(i)); err != nil {
 				logSwitchError("Cannot select %s: %v", name, err)
 			} else {
 				logo("Selected %s", name)
 			}
+			sound.enqueue([2]uint{FreqLeft, FreqRight}[i])
 			break
 		}
 	}

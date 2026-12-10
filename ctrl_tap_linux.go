@@ -9,10 +9,22 @@ import (
 )
 
 type linuxTapTracker struct {
-	devices   map[*evdev.InputDevice]map[uint16]bool // nil value means unknown state
-	candidate *evdev.InputDevice
-	code      uint16
-	position  int
+	devices      map[*evdev.InputDevice]map[uint16]bool // nil value means unknown state
+	candidate    *evdev.InputDevice
+	code         uint16
+	position     int
+	soundLatched bool
+}
+
+const toggleLinuxSound = -1
+
+func (t *linuxTapTracker) modifiersClear() bool {
+	for _, state := range t.devices {
+		if state == nil || len(state) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *linuxTapTracker) resetDevice(device *evdev.InputDevice, held map[uint16]bool) {
@@ -21,6 +33,9 @@ func (t *linuxTapTracker) resetDevice(device *evdev.InputDevice, held map[uint16
 		t.devices = make(map[*evdev.InputDevice]map[uint16]bool)
 	}
 	t.devices[device] = held
+	if t.modifiersClear() {
+		t.soundLatched = false
+	}
 }
 
 func (t *linuxTapTracker) event(device *evdev.InputDevice, ev evdev.InputEvent, modifier bool, position int) int {
@@ -37,25 +52,27 @@ func (t *linuxTapTracker) event(device *evdev.InputDevice, ev evdev.InputEvent, 
 		if modifier && held[ev.Code] { // Duplicate down, including X11 repeat.
 			return 0
 		}
+		toggle := !t.soundLatched && position != 0 && modifier && held != nil &&
+			t.position != 0 && position != t.position && t.devices[t.candidate][t.code]
 		t.position = 0
 		if position != 0 && modifier && held != nil {
-			allowed := true
-			for _, state := range t.devices {
-				if state == nil || len(state) != 0 {
-					allowed = false
-					break
-				}
-			}
-			if allowed {
+			if t.modifiersClear() {
 				t.candidate, t.code, t.position = device, ev.Code, position
 			}
 		}
 		if modifier && held != nil {
 			held[ev.Code] = true
 		}
+		if toggle {
+			t.soundLatched = true
+			return toggleLinuxSound
+		}
 	case 0:
 		wasHeld := held[ev.Code]
 		delete(held, ev.Code)
+		if t.soundLatched && t.modifiersClear() {
+			t.soundLatched = false
+		}
 		if wasHeld && t.position != 0 && t.candidate == device && t.code == ev.Code {
 			completed := t.position
 			t.position = 0
@@ -167,28 +184,28 @@ func (x *xrecordTapTracker) flushRelease() int {
 	return x.tracker.event(nil, evdev.InputEvent{Type: evdev.EV_KEY, Code: x.releaseCode}, true, 0)
 }
 
-func (x *xrecordTapTracker) event(typ, detail int, timestamp uint32, synthetic bool) int {
+func (x *xrecordTapTracker) event(typ, detail int, timestamp uint32, synthetic bool) (released, pressed int) {
 	const keyPress, keyRelease = 2, 3
 	if x.pendingRelease && typ == keyPress && uint16(detail) == x.releaseCode && timestamp == x.releaseTime {
 		x.pendingRelease = false
 		// Legacy autorepeat is a release/press pair with identical time.
-		return 0
+		return 0, 0
 	}
-	completed := x.flushRelease()
+	released = x.flushRelease()
 	if typ == keyPress || typ == keyRelease {
 		key := x.keymap[detail]
 		if typ == keyPress {
 			if synthetic {
 				key.position = 0
 			}
-			x.tracker.event(nil, evdev.InputEvent{Type: evdev.EV_KEY, Code: uint16(detail), Value: 1}, key.modifier, key.position)
+			pressed = x.tracker.event(nil, evdev.InputEvent{Type: evdev.EV_KEY, Code: uint16(detail), Value: 1}, key.modifier, key.position)
 		} else if key.modifier {
 			x.pendingRelease, x.releaseAt, x.releaseTime, x.releaseCode = true, time.Now().Add(10*time.Millisecond), timestamp, uint16(detail)
 		}
 	} else {
 		x.tracker.event(nil, xrecordPointerEvent(typ, detail), false, 0)
 	}
-	return completed
+	return released, pressed
 }
 
 func xrecordPointerEvent(typ, detail int) evdev.InputEvent {

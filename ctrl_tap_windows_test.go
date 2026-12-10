@@ -15,6 +15,8 @@ func TestWindowsCtrlTapTracker(t *testing.T) {
 	rightDown, rightUp := key(wmKeyDown, vkRightCtrl), key(wmKeyUp, vkRightCtrl)
 	tapLeft, tapRight := leftUp, rightUp
 	tapLeft.want, tapRight.want = vkLeftCtrl, vkRightCtrl
+	toggleLeft, toggleRight := leftDown, rightDown
+	toggleLeft.want, toggleRight.want = toggleCtrlSound, toggleCtrlSound
 	shiftDown, shiftUp := key(wmKeyDown, 0xA1), key(wmKeyUp, 0xA1)
 	sysAltDown, sysAltUp := key(wmSysKeyDown, 0xA5), key(wmSysKeyUp, 0xA5)
 	selfDown, selfUp := leftDown, leftUp
@@ -24,6 +26,7 @@ func TestWindowsCtrlTapTracker(t *testing.T) {
 	otherDown.event.Flags = injected
 	tagOnly := rightDown
 	tagOnly.event.ExtraInfo = inputTag
+	tagOnly.want = toggleCtrlSound
 	for _, tc := range []struct {
 		name string
 		held uint32
@@ -38,8 +41,12 @@ func TestWindowsCtrlTapTracker(t *testing.T) {
 		{"Caps Lock released during tap", 0, []transition{key(wmKeyDown, 0x14), leftDown, key(wmKeyUp, 0x14), tapLeft}},
 		{"system Alt already down", 0, []transition{sysAltDown, leftDown, sysAltUp, leftUp}},
 		{"modifier pressed during tap", 0, []transition{leftDown, shiftDown, shiftUp, leftUp}},
-		{"overlap left release first", 0, []transition{leftDown, rightDown, leftUp, rightUp}},
-		{"overlap right release first", 0, []transition{leftDown, rightDown, rightUp, leftUp}},
+		{"overlap left release first", 0, []transition{leftDown, toggleRight, leftUp, rightUp}},
+		{"overlap right release first", 0, []transition{rightDown, toggleLeft, leftUp, rightUp}},
+		{"rearms only after both are released", 0, []transition{leftDown, toggleRight, rightDown, rightUp, rightDown, leftUp, rightUp, rightDown, toggleLeft, rightUp, leftUp}},
+		{"startup trigger does not arm gesture", vkLeftCtrl, []transition{rightDown, rightUp, leftUp}},
+		{"canceled candidate cannot toggle", 0, []transition{leftDown, shiftDown, shiftUp, rightDown, rightUp, leftUp}},
+		{"injected first cannot toggle", 0, []transition{otherDown, leftDown, leftUp, rightUp}},
 		{"repeat then tap", 0, []transition{leftDown, leftDown, tapLeft}},
 		{"repeat after cancellation", 0, []transition{leftDown, shiftDown, shiftUp, leftDown, leftUp}},
 		{"ordinary key cancels", 0, []transition{leftDown, key(wmKeyDown, 'A'), leftUp}},

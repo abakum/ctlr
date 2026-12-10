@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"time"
@@ -19,10 +20,11 @@ const (
 	wmSysKeyDown = 0x0104
 	wmSysKeyUp   = 0x0105
 
-	injected     = 0x10
-	inputTag     = 0x43314332
-	debounce     = 150 * time.Millisecond
-	beepDuration = 100 * time.Millisecond
+	injected               = 0x10
+	inputTag               = 0x43314332
+	debounce               = 150 * time.Millisecond
+	beepDuration           = 100 * time.Millisecond
+	toggleCtrlSound uint32 = 0xffffffff
 )
 
 var (
@@ -36,7 +38,7 @@ var (
 	lastCtrl    uint32
 	lastSwitch  time.Time
 	requests    = make(chan switchRequest, 8)
-	tones       = make(chan uintptr, 8)
+	sound       = &tapSound{queue: make(chan toneRequest, 8)}
 	diagnostics chan string
 )
 
@@ -51,8 +53,10 @@ type hookEvent struct {
 var tapModifiers = [...]uint32{vkLeftCtrl, vkRightCtrl, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C} // Ctrl, Shift, Alt, Win.
 
 type ctrlTapTracker struct {
-	held      uint8
-	candidate uint32
+	held              uint8
+	candidate         uint32
+	candidatePhysical bool
+	soundLatched      bool
 }
 
 func newCtrlTapTracker(isDown func(uint32) bool) ctrlTapTracker {
@@ -81,13 +85,24 @@ func (t *ctrlTapTracker) key(msg uintptr, event hookEvent) uint32 {
 		if t.held&bit != 0 {
 			return 0 // Modifier autorepeat is not a fresh press.
 		}
+		physical := event.Flags&injected == 0
+		toggle := !t.soundLatched && physical && t.candidatePhysical && t.candidate != 0 &&
+			msg == wmKeyDown && (bit == 1 && t.held == 2 || bit == 2 && t.held == 1)
 		t.candidate = 0
 		if t.held == 0 && msg == wmKeyDown && (bit == 1 || bit == 2) {
 			t.candidate = event.VK
+			t.candidatePhysical = physical
 		}
 		t.held |= bit
+		if toggle {
+			t.soundLatched = true
+			return toggleCtrlSound
+		}
 	case wmKeyUp, wmSysKeyUp:
 		t.held &^= bit
+		if t.held&3 == 0 {
+			t.soundLatched = false
+		}
 		if t.candidate == event.VK && t.candidate != 0 {
 			t.candidate = 0
 			if msg == wmKeyUp {
@@ -160,6 +175,10 @@ func keyboardHook(code int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 
 	before := ctrlTaps
 	tap := ctrlTaps.key(wParam, *event)
+	if tap == toggleCtrlSound {
+		sound.toggle()
+		return result
+	}
 	isCtrl := event.VK == vkLeftCtrl || event.VK == vkRightCtrl
 	if diagnostics != nil && (isCtrl && (before != ctrlTaps || wParam == wmKeyUp || wParam == wmSysKeyUp) || event.VK == vkControl) {
 		traceHook(fmt.Sprintf("Ctrl hook: msg=0x%04X vk=0x%02X scan=0x%02X flags=0x%02X held=0x%X candidate=0x%02X.",
@@ -176,7 +195,7 @@ func keyboardHook(code int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		}
 		return result
 	}
-	index, freq := 0, uintptr(1046)
+	index, freq := 0, uint(1046)
 	if tap == vkLeftCtrl {
 		traceHook("Recognized standalone left Ctrl tap.")
 	} else {
@@ -191,9 +210,7 @@ func keyboardHook(code int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 	foreground := CaptureForeground()
 	lastCtrl, lastSwitch = tap, now
 	// Play complete tones in order without blocking input.
-	select {
-	case tones <- freq:
-	default:
+	if !sound.enqueue(freq) {
 		traceHook("Skipped sound: tap audio queue is full.")
 	}
 	if foreground.Window != 0 {
@@ -241,11 +258,11 @@ func runSwitcher(console bool) error {
 		return fmt.Errorf("SetWindowsHookEx WH_MOUSE_LL: %w", err)
 	}
 	defer unhookWindowsHookEx.Call(mouse)
-	go func() {
-		for freq := range tones {
-			beep.Call(freq, uintptr(beepDuration.Milliseconds()))
-		}
-	}()
+	soundCtx, stopSound := context.WithCancel(context.Background())
+	defer stopSound()
+	go sound.play(soundCtx, func(_ context.Context, freq uint) {
+		beep.Call(uintptr(freq), uintptr(beepDuration.Milliseconds()))
+	})
 	go func() {
 		for {
 			select {

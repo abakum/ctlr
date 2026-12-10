@@ -3,9 +3,34 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
+	"fmt"
 	"os"
+	"os/exec"
 )
+
+func playWAVBeep(ctx context.Context, freq uint, players ...[]string) {
+	if ctx.Err() != nil {
+		return
+	}
+	path, err := generateWAVFile(freq, int(BeepDuration.Milliseconds()))
+	if err == nil {
+		defer os.Remove(path)
+		for _, player := range players {
+			if ctx.Err() != nil {
+				return
+			}
+			args := append(player[1:len(player):len(player)], path)
+			if exec.CommandContext(ctx, player[0], args...).Run() == nil {
+				return
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		fmt.Print("\a")
+	}
+}
 
 // generateWAV encodes a tone at the specified frequency and duration.
 func generateWAV(freq uint, durationMs int) []byte {

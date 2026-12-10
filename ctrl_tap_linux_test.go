@@ -63,6 +63,9 @@ func TestLinuxModifierTapTransitions(t *testing.T) {
 		{"AltGr on second keyboard", []int{1000 + alt, r, -1000 - alt, -r}, 0},
 		{"left right release left first", []int{l, r, -l, -r}, 0},
 		{"left right release right first", []int{l, r, -r, -l}, 0},
+		{"right left on separate devices", []int{r, 1000 + l, -r, -1000 - l}, 0},
+		{"rearms only after both are released", []int{l, r, r, -r, r, -l, -r, r, l, -r, -l}, 0},
+		{"canceled candidate cannot toggle", []int{l, shift, -shift, r, -r, -l}, 0},
 		{"Super pressed during tap", []int{r, super, -super, -r}, 0},
 		{"same Ctrl on second keyboard", []int{r, 1000 + r, -r, -1000 - r}, 0},
 		{"release must match device", []int{l, -1000 - l, -l}, 1},
@@ -90,6 +93,16 @@ func TestLinuxModifierTapTransitions(t *testing.T) {
 			}
 			for i, key := range tc.keys {
 				want := 0
+				switch tc.name {
+				case "left right release left first", "left right release right first", "right left on separate devices":
+					if i == 1 {
+						want = toggleLinuxSound
+					}
+				case "rearms only after both are released":
+					if i == 1 || i == 8 {
+						want = toggleLinuxSound
+					}
+				}
 				if i == len(tc.keys)-1 {
 					want = tc.want
 				}
@@ -158,7 +171,7 @@ func TestXRecordRepeatAndInjectedKeys(t *testing.T) {
 	x.reset(mapping, [32]byte{})
 	x.event(2, ctrl, 1, false)
 	x.event(3, ctrl, 10, false)
-	if got := x.event(2, ctrl, 10, false); got != 0 || x.flushRelease() != 0 {
+	if released, pressed := x.event(2, ctrl, 10, false); released != 0 || pressed != 0 || x.flushRelease() != 0 {
 		t.Fatal("legacy repeat completed a tap")
 	}
 	x.event(3, ctrl, 20, false)
@@ -178,6 +191,41 @@ func TestXRecordRepeatAndInjectedKeys(t *testing.T) {
 			t.Fatalf("synthetic sequence triggered tap: digit=%t, got %d", includeDigit, got)
 		}
 	}
+}
+
+func TestXRecordSoundGesture(t *testing.T) {
+	const left, right = 37, 105
+	var mapping xrecordKeymap
+	mapping[left] = xrecordKey{position: 1, modifier: true}
+	mapping[right] = xrecordKey{position: 2, modifier: true}
+	var x xrecordTapTracker
+	ts := uint32(0)
+	step := func(typ, key int, synthetic bool, wantRelease, wantPress int) {
+		t.Helper()
+		ts += 10_000 // Hold duration does not affect the gesture.
+		if r, p := x.event(typ, key, ts, synthetic); r != wantRelease || p != wantPress {
+			t.Fatalf("event %d/%d: got (%d, %d), want (%d, %d)", typ, key, r, p, wantRelease, wantPress)
+		}
+	}
+	x.reset(mapping, [32]byte{})
+	step(2, left, false, 0, 0)
+	step(3, left, false, 0, 0)
+	step(2, right, false, 1, 0) // Deliver the old release before considering the new press.
+	step(2, left, false, 0, toggleLinuxSound)
+	step(3, left, false, 0, 0)
+	step(2, left, false, 0, 0) // Still holding right, so no second gesture.
+	step(3, right, false, 0, 0)
+	step(3, left, false, 0, 0)
+	step(2, left, false, 0, 0)
+	step(2, right, true, 0, 0)
+	var down [32]byte
+	down[left/8] = 1 << (left % 8)
+	x.reset(mapping, down)
+	step(2, right, false, 0, 0)
+	step(3, right, false, 0, 0)
+	step(3, left, false, 0, 0)
+	step(2, left, false, 0, 0)
+	step(2, right, false, 0, toggleLinuxSound)
 }
 
 func TestXRecordLive(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -198,6 +199,9 @@ func printInputSourceLabels(keys [2]string, install bool) {
 	}
 	for i, key := range keys {
 		fmt.Printf("%-*s -> %s\n", width, key, labels[i])
+	}
+	if runtime.GOOS == "darwin" {
+		fmt.Println("Open System Settings > Keyboard > Text Input > Edit,\nthen put the desired input sources in the first two positions.")
 	}
 	if swapCommand != "" {
 		if strings.HasPrefix(swapCommand, "kcmshell") {

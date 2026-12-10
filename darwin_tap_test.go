@@ -114,3 +114,52 @@ func TestDarwinStandaloneTap(t *testing.T) {
 		})
 	}
 }
+
+func TestDarwinSoundGesture(t *testing.T) {
+	for _, pair := range [][2]darwinTestTransition{
+		{{leftCtrlCode, darwinTestLeftCtrl}, {rightCtrlCode, darwinTestRightCtrl}},
+		{{leftCommandCode, darwinTestLeftCommand}, {rightCommandCode, darwinTestRightCommand}},
+		{{leftCtrlCode, darwinTestLeftCtrl}, {rightCommandCode, darwinTestRightCommand}},
+	} {
+		left, right := pair[0], pair[1]
+		both := left.flags | right.flags
+		for _, reverse := range []bool{false, true} {
+			first, second := left, right
+			if reverse {
+				first, second = second, first
+			}
+			tap := darwinTap{keys: [2]uint32{left.key, right.key}}
+			var decoder darwinEventTap
+			step := func(key uint32, flags uint64, synthetic bool, want uint32) {
+				t.Helper()
+				ev := decoder.modifierEvent(key, flags)
+				ev.physical = !synthetic
+				if got := tap.handle(ev); got != want {
+					t.Fatalf("key %d flags %#x: got %d, want %d", key, flags, got, want)
+				}
+			}
+			step(first.key, first.flags, false, 0)
+			step(second.key, both, false, toggleDarwinSound)
+			step(second.key, both, false, 0)
+			step(second.key, first.flags, false, 0)
+			step(second.key, both, false, 0)
+			step(first.key, second.flags, false, 0)
+			step(second.key, 0, false, 0)
+			step(second.key, second.flags, false, 0)
+			step(first.key, both, false, toggleDarwinSound)
+			step(first.key, second.flags, false, 0)
+			step(second.key, 0, false, 0)
+			step(first.key, first.flags, false, 0)
+			step(second.key, both, true, 0)
+			step(second.key, first.flags, true, 0)
+			step(first.key, 0, false, 0)
+			step(first.key, first.flags, false, 0)
+			tap.handle(darwinKeyEvent{cancel: true})
+			step(second.key, both, false, 0)
+			step(first.key, second.flags, false, 0)
+			step(second.key, 0, false, 0)
+			step(first.key, first.flags, false, 0)
+			step(first.key, 0, false, first.key)
+		}
+	}
+}

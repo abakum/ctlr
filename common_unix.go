@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +27,20 @@ var (
 	exe string
 	err error
 )
+
+func startTapSound(ctx context.Context, beep func(context.Context, uint)) (*tapSound, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	sound := &tapSound{queue: make(chan toneRequest, 1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sound.play(ctx, beep)
+	}()
+	return sound, func() {
+		cancel()
+		<-done
+	}
+}
 
 func resolveExe() (string, error) {
 	path, err := os.Executable()
