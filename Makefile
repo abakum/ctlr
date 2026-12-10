@@ -3,7 +3,7 @@ VERSION_FILE := VERSION
 WINDOWS_RESOURCES := rsrc_windows_386.syso rsrc_windows_amd64.syso
 P10_IMAGE ?= ctlr-build:p10
 
-.PHONY: build install linux darwin windows windows-amd64 windows-386 ip10 p10 print-version resources release bump
+.PHONY: build install linux darwin darwin-app windows windows-amd64 windows-386 ip10 p10 print-version resources release bump
 
 build:
 	$(GO) build -o dist/ .
@@ -26,6 +26,14 @@ install:
 
 linux darwin:
 	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ .
+
+darwin-app: darwin
+	@set -eu; $(require_version); \
+		contents=dist/darwin/ctlr.app/Contents; \
+		mkdir -p "$$contents/MacOS"; \
+		install -m 0755 dist/darwin/ctlr "$$contents/MacOS/ctlr"; \
+		sed "s/@VERSION@/$$version/g" packaging/macos/Info.plist.in > "$$contents/Info.plist"; \
+		codesign --force --sign - dist/darwin/ctlr.app
 
 ip10:
 	docker build --platform linux/amd64 -t "$(P10_IMAGE)" - < Dockerfile.p10

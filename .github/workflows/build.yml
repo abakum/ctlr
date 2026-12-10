@@ -125,6 +125,7 @@ jobs:
     env:
       TARGET_ARCH: ${{ matrix.arch }}
       ARCHIVE: ${{ needs.prepare.outputs.asset_prefix }}-${{ matrix.platform }}.${{ matrix.ext }}
+      APP_ARCHIVE: ${{ startsWith(matrix.platform, 'macos-') && format('{0}-{1}-app.tar.gz', needs.prepare.outputs.asset_prefix, matrix.platform) || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -176,14 +177,29 @@ jobs:
           fi
           xcrun --show-sdk-path
           CGO_ENABLED=1 go test ./...
-          make darwin
+          make darwin-app
           [[ $(lipo -archs dist/darwin/ctlr) == "$mach_arch" ]]
           tar -czf "$ARCHIVE" -C dist/darwin ctlr -C "$GITHUB_WORKSPACE" LICENSE
+          app=dist/darwin/ctlr.app
+          plist=$app/Contents/Info.plist
+          binary=$app/Contents/MacOS/ctlr
+          version=$(make --no-print-directory print-version)
+          plutil -lint "$plist"
+          [[ $(plutil -extract CFBundleIdentifier raw "$plist") == github.abakum.ctlr ]]
+          [[ $(plutil -extract CFBundleExecutable raw "$plist") == ctlr ]]
+          [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$version" ]]
+          [[ $(plutil -extract CFBundleVersion raw "$plist") == "$version" ]]
+          [[ -f "$binary" && -x "$binary" && ! -L "$binary" ]]
+          [[ $(lipo -archs "$binary") == "$mach_arch" ]]
+          codesign --verify --strict "$app"
+          tar -czf "$APP_ARCHIVE" -C dist/darwin ctlr.app -C "$GITHUB_WORKSPACE" LICENSE
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
-          path: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.APP_ARCHIVE }}
           if-no-files-found: error
           retention-days: 7
 
@@ -228,13 +244,18 @@ jobs:
           mkdir release-assets
           archives=()
           while IFS=$'\t' read -r platform ext; do
-            archive=$ASSET_PREFIX-$platform.$ext
-            test -s "artifacts/$platform/$archive"
-            cp "artifacts/$platform/$archive" "release-assets/$archive"
-            archives+=("$archive")
+            files=("$ASSET_PREFIX-$platform.$ext")
+            if [[ "$platform" == macos-* ]]; then
+              files+=("$ASSET_PREFIX-$platform-app.tar.gz")
+            fi
+            for archive in "${files[@]}"; do
+              test -s "artifacts/$platform/$archive"
+              cp "artifacts/$platform/$archive" "release-assets/$archive"
+              archives+=("$archive")
+            done
           done < <(jq -r '.include[] | [.platform, .ext] | @tsv' <<< "$MATRIX")
-          if [[ ${#archives[@]} != 5 ]]; then
-            echo 'Expected five release archives.' >&2
+          if [[ ${#archives[@]} != 7 ]]; then
+            echo 'Expected seven release archives.' >&2
             exit 1
           fi
           cd release-assets
