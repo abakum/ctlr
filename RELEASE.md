@@ -4,15 +4,13 @@ Use Go 1.21.4 or later. On Linux and macOS, enable cgo and install the
 platform build prerequisites: a C compiler, `pkg-config`, X11 protocol headers,
 and XCB development files on Linux, or Xcode Command Line Tools on macOS.
 
-Once a release newer than `v0.7.18-lw` is tagged with the executable at the
-module root, install the latest version with:
+Install the latest version from the module root:
 
 ```sh
 go install github.com/abakum/ctlr@latest
 ```
 
-Until then, or to install `v0.7.18-lw` specifically, use the old path with an
-explicit tag:
+For `v0.7.18-lw` specifically, use the old package path:
 
 ```sh
 go install github.com/abakum/ctlr/cmd/ctlr@v0.7.18-lw
@@ -38,75 +36,77 @@ Choose your instructions: [Windows](#windows-installation),
 
 If you already have Homebrew, use the
 [Homebrew tap](https://github.com/abakum/homebrew-tap) instead of downloading
-an archive. Run Homebrew and `ctlr` from a terminal in your graphical desktop
-session, without `sudo`. To install the prebuilt executable on macOS or x86-64
-Linux, run:
+an archive. Run these commands from your graphical desktop session without
+`sudo`. Choose only one of `ctlr`, `go-ctlr`, or `app-ctlr`. The first two
+provide the same command, and all three share settings and autostart on macOS.
+
+#### Prebuilt CLI Cask
+
+Use `ctlr` for the standalone executable on macOS or x86-64 Linux:
 
 ```sh
 brew install abakum/tap/ctlr
 ```
 
-If Homebrew reports `Installing Cask ctlr`, it attempts to configure autostart
-and start the switcher. If it warns that setup failed, run `ctlr install` from
-your graphical terminal after addressing the reported problem. If the tap
-still installs `ctlr` as a formula, run `ctlr install` yourself.
-
-Alternatively, build from source on macOS or Linux using `go-ctlr`. Homebrew
-installs Go as a build dependency, so you do not need to install it separately.
+To update:
 
 ```sh
-brew install abakum/tap/go-ctlr
-ctlr install
+brew upgrade ctlr
 ```
+
+Install and upgrade configure autostart and start the switcher. If Homebrew
+warns that setup did not complete, address the reported problem and run
+`ctlr install`. `brew uninstall ctlr` stops the switcher and removes autostart
+before removing the binary. If cleanup fails, resolve the reported error and retry
+`brew uninstall ctlr` from your graphical terminal.
+
+On Linux, this cask requires system glibc 2.34 or newer and `libxcb.so.1`.
+
+#### Source Formula
+
+Use `go-ctlr` to build from source on macOS or Linux. Homebrew installs Go as a
+build dependency. Set up autostart after installing the formula:
+
+```sh
+brew install abakum/tap/go-ctlr && ctlr install
+```
+
+To update and refresh autostart, run `brew upgrade go-ctlr && ctlr install`.
+To remove the formula, run `ctlr uninstall && brew uninstall go-ctlr` so the
+switcher stops and autostart is removed before Homebrew removes the executable.
 
 If Homebrew installed Go only for this build, you can remove it afterward with
 `brew uninstall go` if nothing else needs it. Building or upgrading `go-ctlr`
 from source will install Go again if needed.
 
-Install only one package: both provide the `ctlr` executable.
+#### Experimental macOS App Cask
+
+```sh
+brew install abakum/tap/app-ctlr
+```
+
+`app-ctlr` installs `ctlr.app` in `/Applications` by default, manages autostart,
+and does not add `ctlr` to `PATH`. Use `brew upgrade app-ctlr` to update or
+`brew uninstall app-ctlr` to remove it. Grant Accessibility to `ctlr.app`. If setup
+does not complete, use `"/Applications/ctlr.app/Contents/MacOS/ctlr" install`
+(adjust the path if you used `--appdir`). See the
+[tap's app-ctlr instructions](https://github.com/abakum/homebrew-tap#app-ctlr-macos-experiment)
+for switching packages and troubleshooting upgrades. macOS may ask for privacy
+permissions again after an update.
 
 Follow the platform-specific keyboard and permission instructions below.
 Homebrew does not grant Accessibility on macOS or configure input-device
-permissions on Linux. Do not also copy an archive version into another folder
-or use `brew services`. The tap may lag the latest GitHub release. The prebuilt
-Linux executable requires x86-64, system glibc 2.34 or newer, and `libxcb.so.1`.
+permissions on Linux. Do not also install a downloaded copy or use `brew services`.
+The tap may lag the latest GitHub release.
 
-For the cask, update or remove it using the following commands. An upgrade
-refreshes autostart; uninstall removes autostart and stops the switcher before
-removing the executable. If cleanup fails, resolve the reported error and
-retry `brew uninstall ctlr` from your graphical terminal.
+On macOS and Linux, package hooks use `ctlr install --non-interactive` and
+`ctlr uninstall`. The install flag skips key-rebinding prompts and offers to
+restart the display manager; uninstall does not prompt. Both commands return
+a nonzero status on lifecycle errors and require the desktop account and its
+graphical session. They do not grant input access.
 
-```sh
-brew upgrade ctlr
-brew uninstall ctlr
-```
-
-For a formula installation, update and refresh autostart manually:
-
-```sh
-ctlr stop
-brew upgrade abakum/tap/ctlr
-ctlr install
-```
-
-To remove it, remove autostart before removing the executable:
-
-```sh
-ctlr uninstall
-brew uninstall ctlr
-```
-
-If you installed `go-ctlr`, use `brew upgrade abakum/tap/go-ctlr` and
-`brew uninstall go-ctlr` in place of the corresponding `brew` commands above.
-
-On macOS and Linux, releases that support `ctlr install --non-interactive`
-and `ctlr uninstall --non-interactive` can use those forms for package hooks.
-They do not prompt for key rebinding or offer to restart the display manager,
-and they return a nonzero status on lifecycle errors. They still require the
-desktop account and its graphical session; they do not grant input access.
-
-For releases after 0.7.16, `ctlr uninstall` and its non-interactive form remove
-the run log after successful desktop cleanup. On macOS they also remove a
+For releases after 0.7.16, `ctlr uninstall` removes the run log after
+successful desktop cleanup. On macOS it also removes a
 saved key pair that matches the built-in defaults and keep custom bindings.
 The cask delegates this cleanup to the installed version of `ctlr`; it does
 not remove those files itself.
@@ -117,8 +117,8 @@ new process. Retry from a working graphical terminal using the absolute path
 shown by Homebrew, for example `/home/linuxbrew/.linuxbrew/bin/ctlr install`.
 Wayland sessions do not require an XWayland connection for this check.
 
-For Homebrew installations, use `ctlr` in place of the full executable paths
-in the manual instructions.
+For Homebrew CLI installations, use `ctlr` in place of the full executable paths
+in the manual instructions. For `app-ctlr`, use the executable inside the app.
 
 Keep the extracted executable in a permanent folder before running `install`:
 autostart records its location. Do not run it from inside an archive or leave
@@ -200,9 +200,13 @@ For diagnostics, run `& "$HOME\ctlr\ctlr.exe" console`. To stop it, run
 
 ### macOS Installation
 
-1. Open **Apple menu > About This Mac**. If it lists an Apple **Chip** (M1, M2,
-   or later), choose the `macos-arm64.tar.gz` asset. If it lists an Intel
-   **Processor**, choose `macos-amd64.tar.gz`.
+Choose either the standalone executable or the experimental app bundle. Use
+the `arm64` asset for Apple Silicon (listed as **Chip** in **About This Mac**)
+or `amd64` for Intel (listed as **Processor**).
+
+#### Install the Standalone Executable
+
+1. Download `macos-arm64.tar.gz` or `macos-amd64.tar.gz` for your Mac.
 2. Double-click the downloaded archive in Finder to extract it. Open
    **Applications > Utilities > Terminal** and create a permanent folder:
 
@@ -243,6 +247,31 @@ chmod +x "$HOME/.local/bin/ctlr"
 For diagnostics, run `"$HOME/.local/bin/ctlr" console`. To remove autostart and
 stop it, run `"$HOME/.local/bin/ctlr" uninstall`, then delete the executable if
 no longer needed. Keep the executable in place until after uninstalling.
+
+#### Install the App Bundle
+
+1. Download `macos-arm64-app.tar.gz` or `macos-amd64-app.tar.gz` for your Mac.
+   Extract the archive and move `ctlr.app` to `/Applications` or another
+   permanent location. Do not keep a second `ctlr` installation active.
+2. In **System Settings > Privacy & Security > Accessibility**, add and enable
+   `ctlr.app`. Check **Input Monitoring** as well if diagnostics ask for it.
+3. From Terminal, run the following command, adjusting the path if needed:
+
+```sh
+"/Applications/ctlr.app/Contents/MacOS/ctlr" install
+```
+
+4. Follow the binding prompts and configure your input-source order as in the
+   standalone instructions. Test both taps, then sign out and sign back in to
+   verify autostart.
+
+The bundle is ad hoc-signed, not Developer ID-signed or notarized. If Gatekeeper
+blocks it, verify that it came from the project's release, open the app in Finder,
+and use **Open Anyway** in **Privacy & Security** if offered before retrying
+`install`. Do not disable Gatekeeper.
+
+For diagnostics, run the same executable with `console`. To remove the app,
+run it with `uninstall` before deleting `ctlr.app`.
 
 ### Linux Installation
 
@@ -291,6 +320,7 @@ run `"$HOME/.local/bin/ctlr" uninstall`, then delete the executable if desired.
 
 Run `stop` using the installed executable's full path, replace it with the new
 release for the same OS and architecture, and run `install` again from the same
-location. On macOS, recheck privacy permissions if input capture stops after an
-update. The version printed at startup identifies the release; source changes
-are not present until a new executable has been built and installed.
+location. For `ctlr.app`, replace the entire bundle, not just the executable
+inside it. On macOS, recheck privacy permissions if input capture stops after
+an update. The version printed at startup identifies the release; source
+changes are not present until a new executable has been built and installed.

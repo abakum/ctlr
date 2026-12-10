@@ -22,7 +22,8 @@ Use Go 1.21.4 or later. On Linux or macOS, build on the target OS with cgo
 enabled: `make linux` or `make darwin`. On Linux, install a C compiler,
 `pkg-config`, the X11 protocol headers, and XCB development files first
 (`x11proto-dev` and `libxcb1-dev` on Debian/Ubuntu). On macOS, install Xcode
-Command Line Tools (`xcode-select --install`).
+Command Line Tools (`xcode-select --install`). Use `make darwin-app` to build
+the ad hoc-signed `dist/darwin/ctlr.app` bundle.
 `make windows` cross-builds `ctlr.exe` for amd64 and 386 without cgo. The
 Makefile puts executables under `dist/`. With the corresponding build
 prerequisites in place, use `go install .` to install for your own OS.
@@ -152,6 +153,12 @@ colour** only changes the indicator colour; it does not enable grabbing.
 
 ### macOS
 
+The instructions below use `ctlr` as the command name. If you installed
+`ctlr.app`, use its executable instead (for example,
+`/Applications/ctlr.app/Contents/MacOS/ctlr`). Grant privacy permissions to the
+app rather than the standalone executable. See
+[macOS installation](RELEASE.md#macos-installation).
+
 Configure your input sources in System Settings > Keyboard > Input Sources.
 By default, tap left `Command` for the first source and right `Command` for
 the second. Run `ctlr install` in a terminal to keep these bindings or choose
@@ -226,10 +233,13 @@ To prepare and publish a release:
    `make bump VERSION=0.8.0`. The command does not push the branch. If the push
    fails, retry it with `git push origin refs/tags/v0.7.7-lw`, substituting your tag.
 2. In **Build and Release**, select that tag as the ref and leave release and
-   all five platforms checked. After all builds and checks pass, the workflow
-   publishes the five archives and `SHA256SUMS`. It does not overwrite an existing release. To
-   select the tag explicitly from the CLI, use
+   all five platforms checked. The workflow publishes seven archives (five
+   with standalone executables and two with macOS app bundles) plus `SHA256SUMS`.
+   It does not overwrite an existing release. To select the tag from the CLI, use
    `gh workflow run build.yml --ref v0.7.7-lw -f release=true`.
+3. To update the Homebrew and Scoop packages after publication, run
+   [Update via GitHub API](https://github.com/abakum/homebrew-tap/actions/workflows/latest.yml)
+   in `homebrew-tap`. It is not triggered by publishing a `ctlr` release.
 
 If a tagged build failed and no GitHub Release exists for that tag, push the
 fix to a branch without changing `VERSION`. Run **Build and Release** on that
@@ -239,7 +249,7 @@ branch with all platforms, `release`, and `recover_tag` enabled. For example:
 gh workflow run build.yml --ref main -f release=true -f recover_tag=true
 ```
 
-After all five archives are built and checked, the workflow moves the existing
+After all seven archives are built and checked, the workflow moves the existing
 tag to the fixed commit before publishing. It refuses to move a tag with an
 existing release (including a draft) or one that changed during the build. If
 publishing fails after the move, retry the normal release on the updated tag.
@@ -248,9 +258,10 @@ For a manual release, edit `VERSION`, run `make resources`, review and
 commit the three files, then run `make release` to create the local tag without
 pushing it. These commands require Go, GNU Make, and a POSIX shell.
 
-Windows executables are not Authenticode-signed and macOS executables are not
-Developer ID-signed or notarized. SmartScreen or Gatekeeper may warn or block
-them. The builds do not test keyboard capture in a live desktop session.
+Windows executables are not Authenticode-signed. The macOS app bundles are ad
+hoc-signed; neither macOS distribution is Developer ID-signed or notarized.
+SmartScreen or Gatekeeper may warn or block them. The builds do not test
+keyboard capture in a live desktop session.
 
 Linux and macOS are based on `cmd/EnRu`, and Windows on `cmd/c1c2`, from
 [EnRu at 8fe887a](https://github.com/abakum/EnRu/tree/8fe887abb2f4c6cab1c01c20aae02ee79d4e2eea).
