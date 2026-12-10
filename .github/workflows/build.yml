@@ -110,9 +110,9 @@ jobs:
       - name: Check Windows resources match VERSION
         shell: bash
         run: |
-          git ls-files --error-unmatch -- cmd/ctlr/rsrc_windows_386.syso cmd/ctlr/rsrc_windows_amd64.syso
+          git ls-files --error-unmatch -- rsrc_windows_386.syso rsrc_windows_amd64.syso
           make resources
-          git diff --exit-code HEAD -- cmd/ctlr/rsrc_windows_386.syso cmd/ctlr/rsrc_windows_amd64.syso
+          git diff --exit-code HEAD -- rsrc_windows_386.syso rsrc_windows_amd64.syso
 
   build:
     name: Build ${{ matrix.platform }}
@@ -159,7 +159,7 @@ jobs:
           go test ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $output = "dist/windows-$env:TARGET_ARCH/ctlr.exe"
-          go build -trimpath '-ldflags=-s -w' -o $output ./cmd/ctlr
+          go build -trimpath '-ldflags=-s -w' -o $output .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path $output, 'LICENSE' -DestinationPath $env:ARCHIVE
 

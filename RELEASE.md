@@ -4,9 +4,18 @@ Use Go 1.21.4 or later. On Linux and macOS, enable cgo and install the
 platform build prerequisites: a C compiler, `pkg-config`, X11 protocol headers,
 and XCB development files on Linux, or Xcode Command Line Tools on macOS.
 
+Once a release newer than `v0.7.18-lw` is tagged with the executable at the
+module root, install the latest version with:
+
 ```sh
-go install github.com/abakum/ctlr/cmd/ctlr@latest
-ctlr install
+go install github.com/abakum/ctlr@latest
+```
+
+Until then, or to install `v0.7.18-lw` specifically, use the old path with an
+explicit tag:
+
+```sh
+go install github.com/abakum/ctlr/cmd/ctlr@v0.7.18-lw
 ```
 
 Run `ctlr install` under your desktop account to start the switcher and set up

@@ -1,13 +1,12 @@
 GO ?= go
-COMMAND := cmd/ctlr
-VERSION_FILE := $(COMMAND)/VERSION
-WINDOWS_RESOURCES := $(addprefix $(COMMAND)/rsrc_windows_,386.syso amd64.syso)
+VERSION_FILE := VERSION
+WINDOWS_RESOURCES := rsrc_windows_386.syso rsrc_windows_amd64.syso
 P10_IMAGE ?= ctlr-build:p10
 
 .PHONY: build install linux darwin windows windows-amd64 windows-386 ip10 p10 print-version resources release bump
 
 build:
-	$(GO) build -o dist/ ./$(COMMAND)
+	$(GO) build -o dist/ .
 
 install:
 	@set -e; \
@@ -22,11 +21,11 @@ install:
 	elif command -v ctlr >/dev/null 2>&1; then \
 		ctlr stop; \
 	fi; \
-	$(GO) install ./$(COMMAND); \
+	$(GO) install .; \
 	"$$ctlr" start
 
 linux darwin:
-	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ ./$(COMMAND)
+	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ .
 
 ip10:
 	docker build --platform linux/amd64 -t "$(P10_IMAGE)" - < Dockerfile.p10
@@ -38,19 +37,18 @@ p10:
 		--env HOME=/tmp --env CGO_ENABLED=1 --env GOOS=linux --env GOARCH=amd64 \
 		--mount "type=bind,source=$(CURDIR),target=/app,readonly" \
 		--mount "type=bind,source=$(CURDIR)/dist/p10,target=/out" \
-		-w /app "$(P10_IMAGE)" go build -trimpath -ldflags='-s -w' -o /out/ctlr ./$(COMMAND)
+		-w /app "$(P10_IMAGE)" go build -trimpath -ldflags='-s -w' -o /out/ctlr .
 
 windows: windows-amd64 windows-386
 
 windows-amd64 windows-386: windows-%:
-	GOOS=windows GOARCH=$* CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w' -o dist/windows-$*/ ./$(COMMAND)
+	GOOS=windows GOARCH=$* CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w' -o dist/windows-$*/ .
 
 validate_version = LC_ALL=C awk -F. '{ sub(/\r$$/, ""); if (NR != 1 || $$0 !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/ || $$1 > 65535 || $$2 > 65535 || $$3 > 65535) bad = 1 } END { if (NR != 1 || bad) exit 1; print }'
 read_version = $(validate_version) $(VERSION_FILE)
 require_version = version=$$($(read_version)) || { echo 'Invalid $(VERSION_FILE): expected X.Y.Z (components 0 through 65535, no leading zeros).' >&2; exit 1; }
 
 generate_resources = (host_os=$$($(GO) env GOHOSTOS) && host_arch=$$($(GO) env GOHOSTARCH) && \
-	cd $(COMMAND) && \
 	GOOS=$$host_os GOARCH=$$host_arch $(GO) run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,386 --file-version "$$version" --product-version "$$version")
 
 print-version:

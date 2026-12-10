@@ -21,14 +21,14 @@ enabled: `make linux` or `make darwin`. On Linux, install a C compiler,
 Command Line Tools (`xcode-select --install`).
 `make windows` cross-builds `ctlr.exe` for amd64 and 386 without cgo. The
 Makefile puts executables under `dist/`. With the corresponding build
-prerequisites in place, use `go install ./cmd/ctlr` to install for your own OS.
+prerequisites in place, use `go install .` to install for your own OS.
 
 For ALT Linux p10 (x86-64), run `make ip10` to prepare the Docker build image
 and `make p10` to build `dist/p10/ctlr`. This is a local build, not a GitHub
 Actions release target. The executable requires glibc 2.32 and the `libxcb`
 runtime package.
 
-The optional `CTLR_TEST_XRECORD=1 go test -run TestXRecordLive ./cmd/ctlr`
+The optional `CTLR_TEST_XRECORD=1 go test -run TestXRecordLive .`
 check requires `xdotool`, `xmodmap`, and a disposable X11 display with RECORD
 enabled. It injects input and changes the keymap; do not run it on your desktop.
 Set `CTLR_TEST_XVFB` to an `Xvfb` executable to enable `TestXRecordDisplayLoss`,
@@ -214,7 +214,7 @@ one platform selected. Publishing requires all five platforms.
 To prepare and publish a release:
 
 1. From a clean worktree on a branch, run `make bump`. It increments the patch
-   component of `cmd/ctlr/VERSION` (for example, `0.7.6` to `0.7.7`), regenerates
+   component of `VERSION` (for example, `0.7.6` to `0.7.7`), regenerates
    the Windows resources, commits just those three files, and creates and
    pushes only the new tag to `origin`. To set a specific version, use
    `make bump VERSION=0.8.0`. The command does not push the branch. If the push
@@ -238,7 +238,7 @@ tag to the fixed commit before publishing. It refuses to move a tag with an
 existing release (including a draft) or one that changed during the build. If
 publishing fails after the move, retry the normal release on the updated tag.
 
-For a manual release, edit `cmd/ctlr/VERSION`, run `make resources`, review and
+For a manual release, edit `VERSION`, run `make resources`, review and
 commit the three files, then run `make release` to create the local tag without
 pushing it. These commands require Go, GNU Make, and a POSIX shell.
 
