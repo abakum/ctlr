@@ -9,29 +9,12 @@ package main
 #include <stdbool.h>
 #include <stdlib.h>
 
-typedef OSStatus (*ctlr_set_input_source_fn)(TISInputSourceRef);
-
-// ctlr_resolve_setter looks up the private TISetCurrentKeyboardLayoutInputSource symbol.
-// Linking Carbon (HIToolbox) makes the symbol available in the process through
-// dlsym(RTLD_DEFAULT, ...). If that fails, try loading HIToolbox explicitly.
-static ctlr_set_input_source_fn ctlr_resolve_setter(void) {
-    ctlr_set_input_source_fn fn = (ctlr_set_input_source_fn)dlsym(RTLD_DEFAULT, "TISetCurrentKeyboardLayoutInputSource");
-    if (!fn) {
-        void *h = dlopen("/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox", RTLD_LAZY);
-        if (h) {
-            fn = (ctlr_set_input_source_fn)dlsym(h, "TISetCurrentKeyboardLayoutInputSource");
-        }
-    }
-    return fn;
-}
-
 enum {
     CTLR_SELECT_OK,
     CTLR_PREFERENCES_UNAVAILABLE,
     CTLR_SOURCE_LIST_UNAVAILABLE,
     CTLR_SOURCE_MISSING,
     CTLR_SOURCE_UNRESOLVED,
-    CTLR_SETTER_UNAVAILABLE,
     CTLR_SETTER_FAILED,
 };
 
@@ -176,14 +159,8 @@ static int ctlr_select_input_source(CFIndex index, OSStatus *status) {
     if (result != CTLR_SELECT_OK) {
         return result;
     }
-    ctlr_set_input_source_fn setter = ctlr_resolve_setter();
-    if (setter) {
-        *status = setter(source);
-    }
+    *status = TISSelectInputSource(source);
     CFRelease(source);
-    if (!setter) {
-        return CTLR_SETTER_UNAVAILABLE;
-    }
     return *status == 0 ? CTLR_SELECT_OK : CTLR_SETTER_FAILED;
 }
 
@@ -247,9 +224,7 @@ func switchLayout(group uint) error {
 		return fmt.Errorf("no input source configured at position %d", group+1)
 	case C.CTLR_SOURCE_UNRESOLVED:
 		return fmt.Errorf("could not match configured position %d to a unique enabled keyboard input source", group+1)
-	case C.CTLR_SETTER_UNAVAILABLE:
-		return fmt.Errorf("TISetCurrentKeyboardLayoutInputSource is unavailable on this version of macOS")
 	default:
-		return fmt.Errorf("TISetCurrentKeyboardLayoutInputSource failed (OSStatus %d)", status)
+		return fmt.Errorf("TISSelectInputSource failed (OSStatus %d)", status)
 	}
 }

@@ -11,8 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -24,31 +22,6 @@ const (
 	launchAgentLabel = "github.abakum.ctlr"
 	plistName        = launchAgentLabel + ".plist"
 )
-
-func resolveExe() string {
-	exe, err := os.Executable()
-	if err == nil {
-		exe, err = filepath.EvalSymlinks(exe)
-	}
-	if err != nil {
-		if lp, err := exec.LookPath(os.Args[0]); err == nil {
-			return lp
-		} else if abs, err := filepath.Abs(os.Args[0]); err == nil {
-			return abs
-		}
-		loge("Cannot locate executable: %v", err)
-		os.Exit(1)
-	}
-	return exe
-}
-
-func printVersionInfo() {
-	s := ""
-	if info, ok := debug.ReadBuildInfo(); ok {
-		s = "Built with " + info.GoVersion
-	}
-	fmt.Println(Description, exe, VERSION, s, runtime.GOOS+"/"+runtime.GOARCH)
-}
 
 func playBeep(freq uint) {
 	wavPath, err := generateWAVFile(freq, int(BeepDuration.Milliseconds()))

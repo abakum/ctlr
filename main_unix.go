@@ -37,10 +37,14 @@ func main() {
 		startConsole(context.Background(), false)
 		return
 	}
-	defer beginRun(os.Args[1:])()
-	exe = resolveExe()
-
-	printVersionInfo()
+	exe, err = resolveExe()
+	version := versionInfo(exe)
+	defer beginRun(os.Args[1:], version)()
+	if err != nil {
+		loge("%v", err)
+		os.Exit(1)
+	}
+	fmt.Println(Description, version)
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -111,9 +115,16 @@ func runUnattendedInstall() error {
 	if err := resolveDesktopSession(); err != nil {
 		return err
 	}
-	defer beginRun(os.Args[1:])()
-	exe = resolveExe()
-	printVersionInfo()
+	path, err := resolveExe()
+	version := versionInfo(path)
+	defer beginRun(os.Args[1:], version)()
+	if err != nil {
+		// Log before the deferred close; main reports other install errors.
+		loge("%v", err)
+		os.Exit(1)
+	}
+	exe = path
+	fmt.Println(Description, version)
 	return runUnixInstall(registerUnattendedInstall, checkBackgroundStart, stopInstalledTask, startBackground)
 }
 
@@ -121,8 +132,12 @@ func runUnixUninstall() error {
 	if os.Geteuid() == 0 || !desktopSession() {
 		return errors.New("cannot uninstall: rerun from your graphical session without sudo")
 	}
-	exe = resolveExe()
-	printVersionInfo()
+	path, err := resolveExe()
+	if err != nil {
+		return err
+	}
+	exe = path
+	fmt.Println(Description, versionInfo(exe))
 	return uninstallUnix(func() error { return removeAutostart(true) }, stopInstalledTask, removeRunLog, removeDefaultBindings)
 }
 

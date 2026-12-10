@@ -50,7 +50,9 @@ Homebrew calls the same cleanup before removing the cask files.
 `~/.local/state/ctlr/ctlr.log` (`$XDG_STATE_HOME/ctlr/ctlr.log`) on Linux,
 `~/Library/Logs/ctlr.log` on macOS, and `%LocalAppData%\ctlr\ctlr.log` on
 Windows. Except for `uninstall` on Linux and macOS, user commands show the
-previous log, then replace it with the current timestamp and arguments.
+previous log, then replace it with the current timestamp, arguments, executable
+path, ctlr and Go versions, OS version, and architecture. On Linux the OS
+version includes the distribution and kernel; on macOS it includes the OS build.
 Errors follow the header; an internal background process inherits the log without
 replacing it. If the file is unavailable, the switcher still starts. Routine
 switching and key tracing are only shown by `ctlr console`. In the background,
@@ -157,11 +159,11 @@ Keyboard shortcuts (such as `Command+C`), other modifier keys, mouse button
 events, and scrolling cancel a pending tap without blocking the original input.
 Grant Accessibility permission in System Settings > Privacy & Security >
 Accessibility, then restart `ctlr`. The switcher uses a listen-only event tap
-and a private TIS function that may change in future macOS releases.
-It takes the order from the system's enabled input source preferences, not
-from recently used sources. Each tap switches only if its configured position
-matches an enabled keyboard source; extra sources found only by TIS do not
-change those positions. Use `ctlr console` for diagnostics.
+and selects sources with the public `TISSelectInputSource` API.
+It uses HIToolbox preferences and layout metadata to match the configured
+order, not the order of recently used sources. Each tap switches only if its
+configured position matches an enabled keyboard source; extra sources found
+only by TIS do not change those positions. Use `ctlr console` for diagnostics.
 
 At graphical sign-in, the LaunchAgent at
 `~/Library/LaunchAgents/github.abakum.ctlr.plist` runs the switcher directly.

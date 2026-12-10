@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -17,7 +16,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const description = "ctlr Keyboard Layout Switcher"
 const nonInteractiveFlag = "--non-interactive"
 
 func main() {
@@ -26,12 +24,29 @@ func main() {
 		// Release the task's console without spawning a separate process.
 		windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
 	}
+	var exe, version string
+	var resolveErr error
 	if len(args) == 0 || args[0] != "--background" {
-		defer beginRun(args)()
+		exe, resolveErr = os.Executable()
+		if resolveErr != nil {
+			exe = ""
+		} else if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		version = versionInfo(exe)
+		defer beginRun(args, version)()
 	}
 	command, nonInteractive, err := parseWindowsCommand(args)
 	if err == nil {
-		err = run(command, nonInteractive)
+		switch {
+		case command == "--background":
+			err = runSwitcher(false)
+		case resolveErr != nil:
+			err = fmt.Errorf("cannot locate executable: %w", resolveErr)
+		default:
+			fmt.Println(Description, version)
+			err = run(exe, command, nonInteractive)
+		}
 	}
 	if err != nil {
 		loge("%v", err)
@@ -90,22 +105,7 @@ func parseWindowsCommand(args []string) (command string, nonInteractive bool, er
 	return command, false, nil
 }
 
-func run(command string, nonInteractive bool) error {
-	if command == "--background" {
-		return runSwitcher(false)
-	}
-
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("cannot locate executable: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
-	major, minor, build := windows.RtlGetNtVersionNumbers()
-	fmt.Printf("%s %s %s Built with %s, Windows %d.%d.%d on %s\n",
-		description, exe, strings.TrimSpace(VERSION), runtime.Version(), major, minor, build, runtime.GOARCH)
-
+func run(exe, command string, nonInteractive bool) error {
 	stop := func() error {
 		err := stopTask(filepath.Base(exe))
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) && !windows.GetCurrentProcessToken().IsElevated() {

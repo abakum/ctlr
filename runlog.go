@@ -24,7 +24,7 @@ func backgroundLogPath() (string, error) {
 	return filepath.Join(dir, "ctlr.log"), nil
 }
 
-func openRunLog(logPath string, started time.Time, args []string) (*os.File, error) {
+func openRunLog(logPath string, started time.Time, args []string, version string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create log directory: %w", err)
 	}
@@ -33,7 +33,7 @@ func openRunLog(logPath string, started time.Time, args []string) (*os.File, err
 		return nil, fmt.Errorf("open log file: %w", err)
 	}
 	argv, _ := json.Marshal(append([]string{}, args...))
-	_, err = fmt.Fprintf(logFile, "%s args=%s\n", started.Format(time.RFC3339), argv)
+	_, err = fmt.Fprintf(logFile, "%s args=%s\n%s\n", started.Format(time.RFC3339), argv, version)
 	closeErr := logFile.Close()
 	if err := errors.Join(err, closeErr); err != nil {
 		return nil, fmt.Errorf("write log header: %w", err)
@@ -41,12 +41,12 @@ func openRunLog(logPath string, started time.Time, args []string) (*os.File, err
 	return os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
 }
 
-func beginRun(args []string) func() {
+func beginRun(args []string, version string) func() {
 	started := time.Now()
 	printLastRun(os.Stdout)
 	logPath, err := backgroundLogPath()
 	if err == nil {
-		runLog, err = openRunLog(logPath, started, args)
+		runLog, err = openRunLog(logPath, started, args, version)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: run log unavailable: %v\n", err)

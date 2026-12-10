@@ -19,7 +19,6 @@ const (
 	FreqLeft     = 1046 // C6
 	FreqRight    = 523  // C5
 	BeepDuration = 100 * time.Millisecond
-	Description  = "ctlr Keyboard Layout Switcher"
 	debounceMs   = 150
 )
 
@@ -27,6 +26,26 @@ var (
 	exe string
 	err error
 )
+
+func resolveExe() (string, error) {
+	path, err := os.Executable()
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err == nil {
+		return path, nil
+	}
+	if lp, lookupErr := exec.LookPath(os.Args[0]); lookupErr == nil {
+		if abs, absErr := filepath.Abs(lp); absErr == nil {
+			return abs, nil
+		}
+		return lp, nil
+	}
+	if abs, absErr := filepath.Abs(os.Args[0]); absErr == nil {
+		return abs, nil
+	}
+	return "", fmt.Errorf("Cannot locate executable: %w", err)
+}
 
 func startBackground() error {
 	cmd := exec.Command(exe, "--background")
