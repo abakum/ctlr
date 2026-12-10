@@ -12,7 +12,7 @@ To mute or unmute the tone, hold one tap key and press the other. This does
 not change the layout. Release both keys before repeating the gesture.
 Sound is enabled again each time `ctlr` starts.
 
-## Install Without Go
+## Install
 
 [Step-by-step installation instructions for Windows, macOS, and Linux, including Homebrew](RELEASE.md).
 
