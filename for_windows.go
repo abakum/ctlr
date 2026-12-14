@@ -121,14 +121,15 @@ func (t *ctrlTapTracker) mouse(msg uintptr) bool {
 	return true
 }
 
-// Win32 MSG storage for GetMessageW; only its return value is used.
+// Win32 MSG storage for GetMessageW.
 type message struct {
-	_ uintptr
-	_ uint32
-	_ [2]uintptr
-	_ uint32
-	_ [2]int32
-	_ uint32
+	hwnd   uintptr
+	id     uint32
+	wParam uintptr
+	_      uintptr
+	_      uint32
+	_      [2]int32
+	_      uint32
 }
 
 type switchRequest struct {
@@ -258,9 +259,9 @@ func runSwitcher(console bool) error {
 		return fmt.Errorf("SetWindowsHookEx WH_MOUSE_LL: %w", err)
 	}
 	defer unhookWindowsHookEx.Call(mouse)
-	soundCtx, stopSound := context.WithCancel(context.Background())
-	defer stopSound()
-	go sound.play(soundCtx, func(_ context.Context, freq uint) {
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
+	go sound.play(workerCtx, func(_ context.Context, freq uint) {
 		beep.Call(uintptr(freq), uintptr(beepDuration.Milliseconds()))
 	})
 	go func() {
@@ -279,6 +280,32 @@ func runSwitcher(console bool) error {
 		fmt.Println("Tap left Ctrl for the first profile layout or right Ctrl for the second.")
 		fmt.Println("Running in console mode. Press Ctrl+C to exit.")
 	}
+	var snips chan struct{}
+	if path := snippingToolPath(logf); tryRegisterSnippingHotkey(path, logf, func() bool {
+		// A null HWND delivers WM_HOTKEY to this locked OS thread.
+		ok, _, err := registerHotKey.Call(0, snippingHotkeyID, modShift|modWin, 'S')
+		if logf != nil {
+			if ok != 0 {
+				logf("Registered Win+Shift+S for Snipping Tool.\n")
+			} else {
+				logf("Cannot register Win+Shift+S for Snipping Tool: %v\n", err)
+			}
+		}
+		return ok != 0
+	}) {
+		defer func() {
+			ok, _, err := unregisterHotKey.Call(0, snippingHotkeyID)
+			if logf != nil {
+				if ok != 0 {
+					logf("Unregistered Win+Shift+S for Snipping Tool.\n")
+				} else {
+					logf("Cannot unregister Win+Shift+S for Snipping Tool: %v\n", err)
+				}
+			}
+		}()
+		snips = make(chan struct{}, 1)
+		go runSnippingTool(workerCtx, snips, path, logf)
+	}
 	var msg message
 	for {
 		ret, _, err := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -288,5 +315,6 @@ func runSwitcher(console bool) error {
 		case 0:
 			return nil
 		}
+		queueSnippingHotkey(snips, msg)
 	}
 }

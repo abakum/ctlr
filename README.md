@@ -199,6 +199,22 @@ shortcuts. The `highestAvailable` manifest lets Windows request elevation on
 manual launches by administrators, so `stop` and `console` can stop an existing
 elevated instance. It does not elevate standard users.
 
+Other applications can register global hotkeys that intercept layout shortcuts
+without changing their Windows assignments. For example, Electerm uses
+`Ctrl+2` by default to show or hide its window. If `Ctrl+2` is assigned to the
+second input method, Electerm can interfere with both pressing it directly and
+tapping right `Ctrl` when `ctlr` sends that shortcut. Clear or change the
+`Hotkey` setting in Electerm, or assign a different layout shortcut in Windows.
+`ctlr` does not reserve layout shortcuts through `RegisterHotKey`.
+
+On Windows 10 before version 1809 (build 17763), `ctlr` tries to register
+`Win+Shift+S` at startup to open the classic Snipping Tool. It skips registration
+if `%windir%\System32\SnippingTool.exe` is missing or the `DisabledHotkeys`
+value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+contains `S` (case-insensitive). If the shortcut is already taken, layout
+switching continues and `ctlr.exe console` reports the registration failure.
+On version 1809 and later, `ctlr` leaves the Windows shortcut alone.
+
 `ctlr install` adds missing direct shortcuts without replacing existing
 assignments. It also creates or updates the `ctlr-<SID>` task in Task Scheduler.
 The task starts `ctlr` at sign-in in the current user's interactive session.
