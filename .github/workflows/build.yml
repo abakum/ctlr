@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: Publish a GitHub Release (requires all platforms)
+        description: Publish a GitHub Release for selected OSes (Windows and macOS each build both architectures)
         type: boolean
         default: true
       linux:
@@ -12,19 +12,19 @@ on:
         type: boolean
         default: true
       windows_amd64:
-        description: Windows x86-64
+        description: Windows x86-64 (release also builds x86)
         type: boolean
         default: true
       windows_386:
-        description: Windows x86
+        description: Windows x86 (release also builds x86-64)
         type: boolean
         default: true
       macos_amd64:
-        description: macOS Intel
+        description: macOS Intel (release also builds Apple Silicon)
         type: boolean
         default: true
       macos_arm64:
-        description: macOS Apple Silicon
+        description: macOS Apple Silicon (release also builds Intel)
         type: boolean
         default: true
       recover_tag:
@@ -68,7 +68,10 @@ jobs:
             exit 1
           fi
           matrix=$(jq -c --argjson enabled "$BUILD_INPUTS" '
-            {include: map(select($enabled[.input] == true) | del(.input))}
+            {include: map(select($enabled[.input] or ($enabled.release and (
+              ((.input | startswith("windows_")) and ($enabled.windows_amd64 or $enabled.windows_386)) or
+              ((.input | startswith("macos_")) and ($enabled.macos_amd64 or $enabled.macos_arm64))
+            ))) | del(.input))}
           ' <<'JSON'
           [
             {"input":"linux", "target":"linux", "platform":"linux-amd64", "runner":"ubuntu-24.04", "arch":"amd64", "ext":"tar.gz"},
@@ -85,8 +88,8 @@ jobs:
             exit 1
           fi
           if [[ "$RELEASE" == true ]]; then
-            if [[ "$selected" != 5 ]]; then
-              echo 'A release requires all five platforms. Disable release to build a subset.' >&2
+            if [[ "$RECOVER_TAG" == true && "$selected" != 5 ]]; then
+              echo 'Tag recovery requires a full build. Select Linux, Windows and macOS.' >&2
               exit 1
             fi
             refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
@@ -220,7 +223,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Validate and publish all release archives
+      - name: Validate and publish selected release archives
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -243,6 +246,7 @@ jobs:
           fi
           mkdir release-assets
           archives=()
+          platforms=$(jq -er '.include[] | [.platform, .ext] | @tsv' <<< "$MATRIX")
           while IFS=$'\t' read -r platform ext; do
             files=("$ASSET_PREFIX-$platform.$ext")
             if [[ "$platform" == macos-* ]]; then
@@ -253,11 +257,7 @@ jobs:
               cp "artifacts/$platform/$archive" "release-assets/$archive"
               archives+=("$archive")
             done
-          done < <(jq -r '.include[] | [.platform, .ext] | @tsv' <<< "$MATRIX")
-          if [[ ${#archives[@]} != 7 ]]; then
-            echo 'Expected seven release archives.' >&2
-            exit 1
-          fi
+          done <<< "$platforms"
           cd release-assets
           sha256sum "${archives[@]}" > SHA256SUMS
           ref=refs/tags/$TAG
@@ -296,6 +296,8 @@ jobs:
           if [[ -n "$previous_tag" ]]; then
             notes+=$'\n\n'"**Full Changelog**: [$previous_tag...$TAG]($repo_url/compare/$previous_tag...$TAG)"
           fi
+          latest=()
+          if [[ ${#archives[@]} -lt 7 ]]; then latest+=(--latest=false); fi
           gh release create "$TAG" "${archives[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "ctlr $TAG" \
-            --notes "$notes"
+            --notes "$notes" "${latest[@]}"

@@ -242,9 +242,11 @@ Key Settings without clearing bindings. Neither command changes Startup shortcut
 
 In GitHub, open **Actions > Build and Release > Run workflow**. The release
 checkbox and all five platform checkboxes are selected by default: Linux
-x86-64, Windows x86-64 and x86, and macOS Intel and Apple Silicon. To save
-artifacts without publishing, clear the release checkbox and leave at least
-one platform selected. Publishing requires all five platforms.
+x86-64, Windows x86-64 and x86, and macOS Intel and Apple Silicon. For a
+release, select at least one OS: either Windows checkbox selects both Windows
+architectures, and either macOS checkbox selects both macOS architectures.
+To build only the checked architectures without publishing, clear the release
+checkbox and leave at least one platform selected.
 
 To prepare and publish a release:
 
@@ -254,10 +256,12 @@ To prepare and publish a release:
    pushes only the new tag to `origin`. To set a specific version, use
    `make bump VERSION=0.8.0`. The command does not push the branch. If the push
    fails, retry it with `git push origin refs/tags/v0.7.7-lw`, substituting your tag.
-2. In **Build and Release**, select that tag as the ref and leave release and
-   all five platforms checked. The workflow publishes seven archives (five
-   with standalone executables and two with macOS app bundles) plus `SHA256SUMS`.
-   It does not overwrite an existing release. To select the tag from the CLI, use
+2. In **Build and Release**, select that tag as the ref, enable release, and
+   select the desired OSes. A full release contains seven archives (five with
+   standalone executables and two with macOS app bundles). Every release
+   includes `SHA256SUMS` for the uploaded archives. A partial release does not
+   become GitHub's Latest release. The workflow does not overwrite an existing
+   release. To select the tag from the CLI, use
    `gh workflow run build.yml --ref v0.7.7-lw -f release=true`.
 3. To update the Homebrew and Scoop packages after publication, run
    [Update via GitHub API](https://github.com/abakum/homebrew-tap/actions/workflows/latest.yml)
