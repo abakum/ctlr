@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"time"
 	"unsafe"
@@ -279,6 +280,8 @@ func runSwitcher(console bool) error {
 		switcher.PrintBindings(logf)
 		fmt.Println("Tap left Ctrl for the first profile layout or right Ctrl for the second.")
 		fmt.Println("Running in console mode. Press Ctrl+C to exit.")
+	} else {
+		loge("Switcher ready (PID %d): %s (HKL 0x%X), %s (HKL 0x%X)", os.Getpid(), tips[0], layouts[0], tips[1], layouts[1])
 	}
 	var snips chan struct{}
 	if path := snippingToolPath(logf); tryRegisterSnippingHotkey(path, logf, func() bool {

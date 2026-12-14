@@ -9,6 +9,35 @@ import (
 	"testing"
 )
 
+func matchingInstallHotkeys(live map[uint32]Hotkey) installHotkeys {
+	saved := make(map[uint32]Hotkey, len(live))
+	for slot, h := range live {
+		saved[slot] = savedForm(h)
+	}
+	return installHotkeys{live: live, saved: saved}
+}
+
+func TestPlanInstallReservesCombinationForOtherLayout(t *testing.T) {
+	pair := [2]uintptr{0x04090409, 0x04190419}
+	h := Hotkey{Slot: FirstDirect + 4, HKL: 0xe0010411, VK: '1', Modifiers: CtrlDigits}
+	occupied := map[uint32]Hotkey{h.Slot: h}
+	for _, tt := range []struct {
+		name   string
+		before installHotkeys
+	}{
+		{"active only", installHotkeys{live: occupied}},
+		{"saved only", installHotkeys{saved: occupied}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := planInstall(tt.before, pair)
+			want := InstallResult{Hotkey{Slot: FirstDirect, HKL: pair[0], VK: '1', Modifiers: CtrlShiftDigits}, Added}
+			if err != nil || plan[0] != want || occupied[h.Slot] != h {
+				t.Fatalf("unexpected candidate: %+v (%v)", plan, err)
+			}
+		})
+	}
+}
+
 func TestPlanInstall(t *testing.T) {
 	// The first two layouts intentionally share a language ID.
 	pair := [2]uintptr{0x08090409, 0x04090409}
@@ -62,13 +91,13 @@ func TestPlanInstall(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			original := maps.Clone(tt.before)
-			got, err := planInstall(tt.before, pair)
+			got, err := planInstall(matchingInstallHotkeys(tt.before), pair)
 			if err != nil || got != tt.want || !maps.Equal(tt.before, original) {
 				t.Fatalf("planInstall = %+v, %v; want %+v and unchanged original", got, err, tt.want)
 			}
 			live := make(map[uint32]Hotkey, len(tt.before)+2)
 			maps.Copy(live, tt.before)
-			read := func() (map[uint32]Hotkey, error) { return live, nil }
+			read := func() (installHotkeys, error) { return matchingInstallHotkeys(live), nil }
 			set := func(slot uint32, h Hotkey) error {
 				if _, exists := live[slot]; exists || h == (Hotkey{}) {
 					t.Fatalf("install tried to delete or replace slot 0x%X", slot)
@@ -76,14 +105,14 @@ func TestPlanInstall(t *testing.T) {
 				live[slot] = h
 				return nil
 			}
-			if err := applyInstall(tt.before, got, read, set); err != nil {
+			if err := applyInstall(matchingInstallHotkeys(tt.before), got, read, set); err != nil {
 				t.Fatal(err)
 			}
-			again, err := planInstall(live, pair)
+			again, err := planInstall(matchingInstallHotkeys(live), pair)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := applyInstall(maps.Clone(live), again, read, func(uint32, Hotkey) error {
+			if err := applyInstall(matchingInstallHotkeys(maps.Clone(live)), again, read, func(uint32, Hotkey) error {
 				t.Fatal("repeat install attempted a write")
 				return nil
 			}); err != nil {
@@ -93,8 +122,11 @@ func TestPlanInstall(t *testing.T) {
 	}
 }
 
-func TestAgreeInstallHotkeys(t *testing.T) {
+func TestScanInstallHotkeys(t *testing.T) {
 	direct := Hotkey{Slot: FirstDirect, Modifiers: CtrlDigits, VK: '5', HKL: 0xf1020409}
+	full := direct
+	upper := uint64(0xffffffff00000000)
+	full.HKL |= uintptr(upper)
 	indirect := Hotkey{Slot: 0x200, Modifiers: 0x8002, VK: '7'}
 	for _, tt := range []struct {
 		name  string
@@ -103,26 +135,99 @@ func TestAgreeInstallHotkeys(t *testing.T) {
 		agree bool
 	}{
 		{"matching", map[uint32]Hotkey{direct.Slot: direct, indirect.Slot: indirect}, map[uint32]Hotkey{direct.Slot: direct, indirect.Slot: indirect}, true},
+		{"matching low DWORD", map[uint32]Hotkey{direct.Slot: direct}, map[uint32]Hotkey{direct.Slot: full}, true},
 		{"saved direct only", map[uint32]Hotkey{direct.Slot: direct}, nil, false},
 		{"active indirect only", nil, map[uint32]Hotkey{indirect.Slot: indirect}, false},
 		{"different exact target", map[uint32]Hotkey{direct.Slot: direct}, map[uint32]Hotkey{direct.Slot: {Slot: direct.Slot, Modifiers: CtrlDigits, VK: '5', HKL: 0xf1030409}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := agreeInstallHotkeys(tt.saved, func(id uint32) (Hotkey, bool) {
+			got := scanInstallHotkeys(tt.saved, func(id uint32) (Hotkey, bool) {
 				h, ok := tt.live[id]
 				return h, ok
 			})
-			if (err == nil) != tt.agree || (tt.agree && !maps.Equal(got, tt.live)) {
-				t.Fatalf("snapshot = %v, err = %v", got, err)
+			slot := direct.Slot
+			if tt.name == "active indirect only" {
+				slot = indirect.Slot
+			}
+			if got.matches(slot) != tt.agree || !maps.Equal(got.live, tt.live) || !maps.Equal(got.saved, tt.saved) {
+				t.Fatalf("snapshot = %+v", got)
 			}
 		})
+	}
+}
+
+func TestInstallWithDisputedSlot(t *testing.T) {
+	first := Hotkey{Slot: FirstDirect, Modifiers: CtrlDigits, VK: '2', HKL: 3}
+	other := Hotkey{Slot: FirstDirect, Modifiers: CtrlShiftDigits, VK: '2', HKL: 5}
+	for _, tt := range []struct {
+		name          string
+		live, saved   map[uint32]Hotkey
+		wantModifiers uint32
+	}{
+		{"saved only", nil, map[uint32]Hotkey{FirstDirect: first}, CtrlShiftDigits},
+		{"active only", map[uint32]Hotkey{FirstDirect: first}, nil, CtrlShiftDigits},
+		{"different assignments", map[uint32]Hotkey{FirstDirect: first}, map[uint32]Hotkey{FirstDirect: other}, AltShiftDigits},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := installHotkeys{tt.live, tt.saved}
+			plan, err := planInstall(before, [2]uintptr{3, 4})
+			want := Hotkey{Slot: FirstDirect + 1, Modifiers: tt.wantModifiers, VK: '2', HKL: 4}
+			if err != nil || plan != ([2]InstallResult{{first, KeptDisputed}, {want, Added}}) {
+				t.Fatalf("plan = %+v, err = %v", plan, err)
+			}
+			live, saved := make(map[uint32]Hotkey), make(map[uint32]Hotkey)
+			maps.Copy(live, tt.live)
+			maps.Copy(saved, tt.saved)
+			if err := applyInstall(before, plan, func() (installHotkeys, error) {
+				return installHotkeys{live, saved}, nil
+			}, func(slot uint32, h Hotkey) error {
+				if slot != want.Slot || h != want {
+					t.Fatalf("unexpected write: 0x%X %+v", slot, h)
+				}
+				live[slot], saved[slot] = h, savedForm(h)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestInstallDoesNotRollBackDisputedWrite(t *testing.T) {
+	h := Hotkey{Slot: FirstDirect, Modifiers: CtrlDigits, VK: '1', HKL: 3}
+	current := installHotkeys{}
+	failure := errors.New("write failed")
+	err := applyInstall(installHotkeys{}, [2]InstallResult{{h, Added}}, func() (installHotkeys, error) {
+		return current, nil
+	}, func(slot uint32, candidate Hotkey) error {
+		if candidate == (Hotkey{}) {
+			t.Fatal("cleared a slot disputed by the saved table")
+		}
+		current.live = map[uint32]Hotkey{slot: candidate}
+		return failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInstallRejectsSavedChangeBeforeWrite(t *testing.T) {
+	h := Hotkey{Slot: FirstDirect, Modifiers: CtrlDigits, VK: '1', HKL: 3}
+	err := applyInstall(installHotkeys{}, [2]InstallResult{{h, Added}}, func() (installHotkeys, error) {
+		return installHotkeys{saved: map[uint32]Hotkey{h.Slot: h}}, nil
+	}, func(uint32, Hotkey) error {
+		t.Fatal("wrote after the saved table changed")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected an error when the saved table changed")
 	}
 }
 
 func TestInstallFailures(t *testing.T) {
 	before := map[uint32]Hotkey{0x100: {Slot: 0x100, Modifiers: CtrlDigits, VK: '1', HKL: 3}}
 	first, second := uint32(0x101), uint32(0x102)
-	plan, err := planInstall(before, [2]uintptr{4, 5})
+	plan, err := planInstall(matchingInstallHotkeys(before), [2]uintptr{4, 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +251,7 @@ func TestInstallFailures(t *testing.T) {
 				live[second] = foreign
 			}
 			var calls []uint32
-			err := applyInstall(before, plan, func() (map[uint32]Hotkey, error) { return live, nil }, func(slot uint32, h Hotkey) error {
+			err := applyInstall(matchingInstallHotkeys(before), plan, func() (installHotkeys, error) { return matchingInstallHotkeys(live), nil }, func(slot uint32, h Hotkey) error {
 				calls = append(calls, slot)
 				if h == (Hotkey{}) {
 					delete(live, slot)

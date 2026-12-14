@@ -16,6 +16,7 @@ const (
 	Added
 	NoSlot
 	NoShortcut
+	KeptDisputed
 )
 
 type InstallResult struct {
@@ -23,16 +24,36 @@ type InstallResult struct {
 	Status   InstallStatus
 }
 
-func planInstall(before map[uint32]Hotkey, targets [2]uintptr) (results [2]InstallResult, err error) {
+type installHotkeys struct {
+	live, saved map[uint32]Hotkey
+}
+
+func savedForm(h Hotkey) Hotkey {
+	h.HKL = uintptr(uint32(h.HKL))
+	return h
+}
+
+func (s installHotkeys) matches(slot uint32) bool {
+	live, hasLive := s.live[slot]
+	saved, hasSaved := s.saved[slot]
+	return hasLive == hasSaved && savedForm(live) == saved
+}
+
+func planInstall(before installHotkeys, targets [2]uintptr) (results [2]InstallResult, err error) {
 	if targets[0] <= 1 || targets[1] <= 1 || uint32(targets[0]) == uint32(targets[1]) {
 		return results, errors.New("two distinct keyboard layout handles are required")
 	}
-	table := maps.Clone(before)
+	table := maps.Clone(before.live)
 	if table == nil {
 		table = make(map[uint32]Hotkey)
 	}
 	conflicts := func(candidate Hotkey) bool {
 		for slot, existing := range table {
+			if slot != candidate.Slot && Conflicts(candidate, existing) {
+				return true
+			}
+		}
+		for slot, existing := range before.saved {
 			if slot != candidate.Slot && Conflicts(candidate, existing) {
 				return true
 			}
@@ -44,8 +65,22 @@ func planInstall(before map[uint32]Hotkey, targets [2]uintptr) (results [2]Insta
 		results[i] = InstallResult{Hotkey{HKL: hkl}, NoSlot}
 		for slot := uint32(FirstDirect); slot <= LastDirect; slot++ {
 			existing, ok := table[slot]
-			if !ok && free == 0 {
+			saved, occupied := before.saved[slot]
+			if !ok && !occupied && free == 0 {
 				free = slot
+			}
+			liveTarget := ok && uint32(existing.HKL) == uint32(hkl)
+			savedTarget := occupied && uint32(saved.HKL) == uint32(hkl)
+			// A low DWORD match is enough to reserve an assignment, but not to use it.
+			if (liveTarget || savedTarget) && (!before.matches(slot) || existing.HKL != hkl) {
+				if !liveTarget {
+					existing = saved
+				}
+				results[i] = InstallResult{existing, KeptDisputed}
+				continue
+			}
+			if results[i].Status == KeptDisputed {
+				continue
 			}
 			if !ok || existing.HKL != hkl {
 				continue
@@ -81,58 +116,41 @@ func planInstall(before map[uint32]Hotkey, targets [2]uintptr) (results [2]Insta
 	return results, nil
 }
 
-func agreeInstallHotkeys(saved map[uint32]Hotkey, read func(uint32) (Hotkey, bool)) (map[uint32]Hotkey, error) {
+func scanInstallHotkeys(saved map[uint32]Hotkey, read func(uint32) (Hotkey, bool)) installHotkeys {
 	active := make(map[uint32]Hotkey, len(saved))
 	checked := make(map[uint32]bool)
-	directHandles := make(map[uint32]uintptr)
-	check := func(slot uint32) error {
+	check := func(slot uint32) {
 		if checked[slot] {
-			return nil
+			return
 		}
 		checked[slot] = true
-		b, live := read(slot)
-		entry, exists := saved[slot]
-		// The registry stores only the low DWORD of Target IME.
-		if live != exists || (exists && (b.Modifiers != entry.Modifiers || b.VK != entry.VK || uint32(b.HKL) != uint32(entry.HKL))) {
-			return fmt.Errorf("active and saved shortcuts differ in slot 0x%X", slot)
-		}
-		if exists {
-			if slot >= FirstDirect && slot <= LastDirect {
-				if old := directHandles[uint32(b.HKL)]; old != 0 && old != b.HKL {
-					return fmt.Errorf("ambiguous full HKL for saved target 0x%08X", uint32(b.HKL))
-				}
-				directHandles[uint32(b.HKL)] = b.HKL
-			}
+		if b, live := read(slot); live {
 			active[slot] = b
 		}
-		return nil
 	}
 	// Include defined system IDs and the IME-private range even if the registry
 	// doesn't list them, plus any other IDs present in the saved table.
 	for _, ids := range [][2]uint32{{0x10, 0x12}, {0x30, 0x30}, {0x50, 0x52}, {0x70, 0x72}, {FirstDirect, LastDirect}, {0x200, 0x21f}} {
 		for slot := ids[0]; slot <= ids[1]; slot++ {
-			if err := check(slot); err != nil {
-				return nil, err
-			}
+			check(slot)
 		}
 	}
 	for slot := range saved {
-		if err := check(slot); err != nil {
-			return nil, err
-		}
+		check(slot)
 	}
-	return active, nil
+	return installHotkeys{live: active, saved: saved}
 }
 
-func applyInstall(before map[uint32]Hotkey, plan [2]InstallResult, read func() (map[uint32]Hotkey, error), set func(uint32, Hotkey) error) error {
-	expected := make(map[uint32]Hotkey, len(before)+2)
-	maps.Copy(expected, before)
+func applyInstall(before installHotkeys, plan [2]InstallResult, read func() (installHotkeys, error), set func(uint32, Hotkey) error) error {
+	expected := installHotkeys{make(map[uint32]Hotkey), make(map[uint32]Hotkey)}
+	maps.Copy(expected.live, before.live)
+	maps.Copy(expected.saved, before.saved)
 	verify := func() error {
 		current, err := read()
 		if err != nil {
 			return err
 		}
-		if !maps.Equal(current, expected) {
+		if !maps.Equal(current.live, expected.live) || !maps.Equal(current.saved, expected.saved) {
 			return errors.New("active or saved shortcuts changed unexpectedly")
 		}
 		return nil
@@ -145,7 +163,8 @@ func applyInstall(before map[uint32]Hotkey, plan [2]InstallResult, read func() (
 			if err != nil {
 				return fmt.Errorf("%w; cannot safely roll back: %v", cause, err)
 			}
-			if current[h.Slot] != h {
+			if current.live[h.Slot] != h || current.saved[h.Slot] != savedForm(h) {
+				// Clearing the slot affects both tables, so neither side may disagree.
 				continue
 			}
 			if err := set(h.Slot, Hotkey{}); err != nil {
@@ -156,7 +175,7 @@ func applyInstall(before map[uint32]Hotkey, plan [2]InstallResult, read func() (
 		if err != nil {
 			return fmt.Errorf("%w; rollback could not be verified: %v", cause, err)
 		}
-		if !maps.Equal(current, before) {
+		if !maps.Equal(current.live, before.live) || !maps.Equal(current.saved, before.saved) {
 			return fmt.Errorf("%w; table differs from the original after rollback", cause)
 		}
 		return fmt.Errorf("%w; original shortcuts verified after rollback", cause)
@@ -179,7 +198,8 @@ func applyInstall(before map[uint32]Hotkey, plan [2]InstallResult, read func() (
 		if err := set(h.Slot, h); err != nil {
 			return rollback(err)
 		}
-		expected[h.Slot] = h
+		expected.live[h.Slot] = h
+		expected.saved[h.Slot] = savedForm(h)
 	}
 	if len(attempted) != 0 {
 		if err := verify(); err != nil {

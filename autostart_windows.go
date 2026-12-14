@@ -119,7 +119,7 @@ func configureAutostart(exe string, install bool) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Configured Task Scheduler sign-in task: %s (%s)\n", name, runLevel)
+		installLog("Configured Task Scheduler sign-in task: %s (%s)", name, runLevel)
 		return nil
 	}
 	deleted, err := call(folder, "DeleteTask", name, int32(0))

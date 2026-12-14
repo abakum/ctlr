@@ -215,8 +215,14 @@ contains `S` (case-insensitive). If the shortcut is already taken, layout
 switching continues and `ctlr.exe console` reports the registration failure.
 On version 1809 and later, `ctlr` leaves the Windows shortcut alone.
 
-`ctlr install` adds missing direct shortcuts without replacing existing
-assignments. It also creates or updates the `ctlr-<SID>` task in Task Scheduler.
+`ctlr install` adds missing direct shortcuts only when the slot and combination
+are free in both the active and saved tables. An existing assignment reserves
+its combination even if its target layout is not loaded. `ctlr` does not remove
+existing assignments. It also creates or updates the `ctlr-<SID>` task in Task Scheduler.
+After verifying the account and layout pair, `install` tries to start the
+switcher even if shortcut setup or task registration fails. It returns an
+error for failed steps; see the run log for the outcome of each step.
+Interactive `install` opens Advanced Key Settings on shortcut setup errors.
 The task starts `ctlr` at sign-in in the current user's interactive session.
 The switcher runs in the task's own process, so ending the task stops it.
 Manual `ctlr start` still launches a background process.

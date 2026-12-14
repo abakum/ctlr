@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,12 +276,15 @@ func savedHotkeys() (map[uint32]Hotkey, error) {
 	return bindings, nil
 }
 
-func readInstallHotkeys() (map[uint32]Hotkey, error) {
+func readInstallHotkeys() (installHotkeys, error) {
+	if err := immGetHotkey.Find(); err != nil {
+		return installHotkeys{}, fmt.Errorf("ImmGetHotKey unavailable: %w", err)
+	}
 	saved, err := savedHotkeys()
 	if err != nil {
-		return nil, fmt.Errorf("cannot read saved shortcuts: %w", err)
+		return installHotkeys{}, fmt.Errorf("cannot read saved shortcuts: %w", err)
 	}
-	return agreeInstallHotkeys(saved, ReadHotkey)
+	return scanInstallHotkeys(saved, ReadHotkey), nil
 }
 
 func PrintActiveDirectHotkeys(stage string) {
@@ -301,18 +305,12 @@ func PrintActiveDirectHotkeys(stage string) {
 	}
 }
 
-// Install verifies the interactive account and the exact ordered pair before
-// adding any shortcuts. The caller supplies the pair it will use on startup.
+// Install verifies the exact ordered pair before writing. The caller has
+// already verified the interactive account and resolved the startup pair.
 func Install(tips []string, targets [2]uintptr) (results [2]InstallResult, err error) {
-	if err := CheckInteractiveUser(); err != nil {
-		return results, fmt.Errorf("preflight: %w", err)
-	}
-	if err := immGetHotkey.Find(); err != nil {
-		return results, fmt.Errorf("preflight: ImmGetHotKey unavailable: %w", err)
-	}
 	before, err := readInstallHotkeys()
 	if err != nil {
-		return results, fmt.Errorf("preflight: %w", err)
+		return results, fmt.Errorf("automatic assignment skipped: %w", err)
 	}
 	_, currentTips, err := ProfileLayouts(2)
 	if err != nil {
@@ -328,14 +326,36 @@ func Install(tips []string, targets [2]uintptr) (results [2]InstallResult, err e
 	if !slices.Equal(currentHKLs, targets[:]) {
 		return results, errors.New("preflight: loaded layout handles changed")
 	}
-	for slot, h := range before {
-		if slot < FirstDirect || slot > LastDirect {
-			continue
+	set := func(slot uint32, b Hotkey) error {
+		if err := installSetHotkey.Find(); err != nil {
+			return fmt.Errorf("ImmSetHotKey unavailable: %w", err)
 		}
-		for _, target := range targets {
-			if uint32(h.HKL) == uint32(target) && h.HKL != target {
-				return results, fmt.Errorf("preflight: full HKL differs for slot 0x%X", slot)
-			}
+		ok, _, callErr := installSetHotkey.Call(uintptr(slot), uintptr(b.Modifiers), uintptr(b.VK), b.HKL)
+		if ok == 0 {
+			return fmt.Errorf("writing slot 0x%X via ImmSetHotKey: %v", slot, callErr)
+		}
+		return nil
+	}
+	slots := make(map[uint32]Hotkey)
+	maps.Copy(slots, before.live)
+	maps.Copy(slots, before.saved)
+	ordered := make([]uint32, 0, len(slots))
+	for slot := range slots {
+		ordered = append(ordered, slot)
+	}
+	slices.Sort(ordered)
+	format := func(h Hotkey, present bool) string {
+		if !present {
+			return "absent"
+		}
+		return fmt.Sprintf("modifiers=0x%04X VK=0x%02X HKL=0x%08X", h.Modifiers, h.VK, h.HKL)
+	}
+	for _, slot := range ordered {
+		if !before.matches(slot) {
+			saved, hasSaved := before.saved[slot]
+			live, hasLive := before.live[slot]
+			installLog("layout shortcuts: preserving disputed slot 0x%X: HKCU (low DWORD HKL) %s; ImmGetHotKey %s",
+				slot, format(saved, hasSaved), format(live, hasLive))
 		}
 	}
 	results, err = planInstall(before, targets)
@@ -345,16 +365,7 @@ func Install(tips []string, targets [2]uintptr) (results [2]InstallResult, err e
 	if results[0].Status != Added && results[1].Status != Added {
 		return results, nil
 	}
-	if err := installSetHotkey.Find(); err != nil {
-		return results, fmt.Errorf("preflight: ImmSetHotKey unavailable: %w", err)
-	}
-	return results, applyInstall(before, results, readInstallHotkeys, func(slot uint32, b Hotkey) error {
-		ok, _, callErr := installSetHotkey.Call(uintptr(slot), uintptr(b.Modifiers), uintptr(b.VK), b.HKL)
-		if ok == 0 {
-			return fmt.Errorf("writing slot 0x%X via ImmSetHotKey: %v", slot, callErr)
-		}
-		return nil
-	})
+	return results, applyInstall(before, results, readInstallHotkeys, set)
 }
 
 func CheckInteractiveUser() error {
