@@ -8,6 +8,10 @@ P10_IMAGE ?= ctlr-build:p10
 build:
 	$(GO) build -o dist/ .
 
+ifeq ($(shell uname -s 2>/dev/null),Linux)
+linux install:
+	@sh scripts/linux-go.sh $@ $(if $(filter-out file,$(origin GO)),"$(GO)")
+else
 install:
 	@set -e; \
 	bin_dir=$$($(GO) env GOBIN); \
@@ -24,7 +28,11 @@ install:
 	$(GO) install .; \
 	"$$ctlr" start
 
-linux darwin:
+linux:
+	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ .
+endif
+
+darwin:
 	GOOS=$@ CGO_ENABLED=1 $(GO) build -trimpath -ldflags='-s -w' -o dist/$@/ .
 
 darwin-app: darwin
@@ -38,6 +46,16 @@ darwin-app: darwin
 ip10:
 	docker build --platform linux/amd64 -t "$(P10_IMAGE)" - < Dockerfile.p10
 
+ifneq ($(filter p10,$(MAKECMDGOALS)),)
+P10_HOST := $(shell unset ID VERSION_ID; \
+	if [ -r /etc/os-release ]; then . /etc/os-release; \
+	elif [ -r /usr/lib/os-release ]; then . /usr/lib/os-release; fi; \
+	case "$$ID:$$VERSION_ID" in (altlinux:10|altlinux:10.*) printf yes;; esac)
+endif
+
+ifeq ($(P10_HOST),yes)
+p10: install
+else
 p10:
 	@docker image inspect "$(P10_IMAGE)" >/dev/null 2>&1 || { echo 'ALT p10 build image not found. Run make ip10 first.' >&2; exit 1; }
 	mkdir -p dist/p10
@@ -46,6 +64,7 @@ p10:
 		--mount "type=bind,source=$(CURDIR),target=/app,readonly" \
 		--mount "type=bind,source=$(CURDIR)/dist/p10,target=/out" \
 		-w /app "$(P10_IMAGE)" go build -trimpath -ldflags='-s -w' -o /out/ctlr .
+endif
 
 windows: windows-amd64 windows-386
 

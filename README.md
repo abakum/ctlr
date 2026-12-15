@@ -28,10 +28,19 @@ the ad hoc-signed `dist/darwin/ctlr.app` bundle.
 Makefile puts executables under `dist/`. With the corresponding build
 prerequisites in place, use `go install .` to install for your own OS.
 
-For ALT Linux p10 (x86-64), run `make ip10` to prepare the Docker build image
-and `make p10` to build `dist/p10/ctlr`. This is a local build, not a GitHub
-Actions release target. The executable requires glibc 2.32 and the `libxcb`
-runtime package.
+On Linux, `make linux` and `make install` try `/usr/bin/go` first, then
+Homebrew Go if the system toolchain is missing or fails. If neither is
+installed, they use `go` from `PATH`. These automatic attempts use the
+system C compiler, linker, and XCB, even with Homebrew Go. On ALT Linux,
+install `gcc`, `pkg-config`, `xorg-proto-devel`, and `libxcb-devel` for cgo.
+Set `GO=/path/to/go` on either target to use only that Go in your shell's
+build environment. `make install` builds before stopping and restarting `ctlr`.
+
+On ALT Linux p10, `make p10` runs `make install` natively, without Docker.
+On other hosts, run `make ip10` to prepare the Docker build image, then
+`make p10` to build `dist/p10/ctlr` for ALT Linux p10 (x86-64). This is a local
+build, not a GitHub Actions release target. The executable requires glibc 2.32
+and the `libxcb` runtime package.
 
 The optional `CTLR_TEST_XRECORD=1 go test -run TestXRecordLive .`
 check requires `xdotool`, `xmodmap`, and a disposable X11 display with RECORD
